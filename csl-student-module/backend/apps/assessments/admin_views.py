@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from django.db import transaction
-from django.db.models import Q, Count, Avg, Prefetch
+from django.db.models import Q, Count, Avg, Prefetch, Exists, OuterRef, Case, When, IntegerField
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -148,60 +148,96 @@ class AdminStatsView(APIView):
                 return Response(cached)
 
         colleges_count = College.objects.count()
-        drives_count = Drive.objects.count()
-        active_drives_count = Drive.objects.filter(status=Drive.Status.ACTIVE).count()
-        assessments_count = Assessment.objects.count()
-        open_assessments_count = Assessment.objects.filter(status=Assessment.Status.OPEN).count()
+        drive_agg = Drive.objects.aggregate(
+            total=Count("id"),
+            active=Count("id", filter=Q(status=Drive.Status.ACTIVE)),
+        )
+        drives_count = drive_agg["total"] or 0
+        active_drives_count = drive_agg["active"] or 0
+
+        ass_agg = Assessment.objects.aggregate(
+            total=Count("id"),
+            open_cnt=Count("id", filter=Q(status=Assessment.Status.OPEN)),
+        )
+        assessments_count = ass_agg["total"] or 0
+        open_assessments_count = ass_agg["open_cnt"] or 0
+
         candidates_count = Candidate.objects.count()
-        attempts_count = AssessmentAttempt.objects.filter(is_simulation=False).count()
-        in_progress_count = AssessmentAttempt.objects.filter(state=AssessmentAttempt.State.IN_PROGRESS, is_simulation=False).count()
-        submitted_count = AssessmentAttempt.objects.filter(
-            state__in=[
-                AssessmentAttempt.State.SUBMITTED,
-                AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
-                AssessmentAttempt.State.AUTO_SUBMITTED,
-            ],
-            is_simulation=False
-        ).count()
-        timed_out_count = AssessmentAttempt.objects.filter(state=AssessmentAttempt.State.TIMED_OUT, is_simulation=False).count()
-        flagged_count = AssessmentAttempt.objects.filter(
-            Q(state=AssessmentAttempt.State.FLAGGED_FOR_REVIEW) | Q(is_flagged=True),
-            is_simulation=False
-        ).count()
 
-        global_questions = QuestionBank.objects.filter(is_global=True)
-        total_questions = global_questions.count()
-        active_questions = global_questions.filter(is_active=True).count()
-        aptitude_questions_count = global_questions.filter(
-            Q(section_type__iexact=QuestionBank.SectionType.APTITUDE) | Q(section__code__iexact="APTITUDE"),
-            is_active=True,
-        ).count()
-        coding_questions_count = global_questions.filter(
-            Q(assessment_type__iexact="CODING")
-            | Q(section_type__iexact=QuestionBank.SectionType.CODING)
-            | Q(section__code__iexact="CODING")
-            | Q(programming_details__isnull=False),
-            is_active=True,
-        ).distinct().count()
-        unassigned_questions_count = global_questions.filter(pool_items__isnull=True, is_active=True).count()
-        pool_only_questions_count = QuestionBank.objects.filter(is_global=False, is_active=True).count()
-
-        pools_count = QuestionPool.objects.count()
-        active_pools_count = QuestionPool.objects.filter(is_active=True).count()
-        action_required_pools_count = (
-            QuestionPool.objects.annotate(q_count=Count("items")).filter(q_count=0).count()
+        attempt_agg = AssessmentAttempt.objects.filter(is_simulation=False).aggregate(
+            total=Count("id"),
+            in_progress=Count("id", filter=Q(state=AssessmentAttempt.State.IN_PROGRESS)),
+            submitted=Count(
+                "id",
+                filter=Q(
+                    state__in=[
+                        AssessmentAttempt.State.SUBMITTED,
+                        AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
+                        AssessmentAttempt.State.AUTO_SUBMITTED,
+                    ]
+                ),
+            ),
+            timed_out=Count("id", filter=Q(state=AssessmentAttempt.State.TIMED_OUT)),
+            flagged=Count("id", filter=Q(Q(state=AssessmentAttempt.State.FLAGGED_FOR_REVIEW) | Q(is_flagged=True))),
         )
-        pools_requiring_questions = (
-            QuestionPool.objects.annotate(q_count=Count("items")).filter(q_count__lt=10, is_active=True).count()
-        )
+        attempts_count = attempt_agg["total"] or 0
+        in_progress_count = attempt_agg["in_progress"] or 0
+        submitted_count = attempt_agg["submitted"] or 0
+        timed_out_count = attempt_agg["timed_out"] or 0
+        flagged_count = attempt_agg["flagged"] or 0
 
-        real_integrity_events = IntegrityEvent.objects.filter(
+        q_agg = QuestionBank.objects.aggregate(
+            total_global=Count("id", filter=Q(is_global=True), distinct=True),
+            active_global=Count("id", filter=Q(is_global=True, is_active=True), distinct=True),
+            aptitude_global=Count(
+                "id",
+                filter=Q(is_global=True, is_active=True)
+                & (Q(section_type__iexact=QuestionBank.SectionType.APTITUDE) | Q(section__code__iexact="APTITUDE")),
+                distinct=True,
+            ),
+            coding_global=Count(
+                "id",
+                filter=Q(is_global=True, is_active=True)
+                & (
+                    Q(assessment_type__iexact="CODING")
+                    | Q(section_type__iexact=QuestionBank.SectionType.CODING)
+                    | Q(section__code__iexact="CODING")
+                    | Q(programming_details__isnull=False)
+                ),
+                distinct=True,
+            ),
+            unassigned_global=Count("id", filter=Q(is_global=True, is_active=True, pool_items__isnull=True), distinct=True),
+            pool_only_active=Count("id", filter=Q(is_global=False, is_active=True), distinct=True),
+        )
+        total_questions = q_agg["total_global"] or 0
+        active_questions = q_agg["active_global"] or 0
+        aptitude_questions_count = q_agg["aptitude_global"] or 0
+        coding_questions_count = q_agg["coding_global"] or 0
+        unassigned_questions_count = q_agg["unassigned_global"] or 0
+        pool_only_questions_count = q_agg["pool_only_active"] or 0
+
+        pool_agg = QuestionPool.objects.annotate(q_count=Count("items")).aggregate(
+            total=Count("id"),
+            active=Count("id", filter=Q(is_active=True)),
+            empty=Count("id", filter=Q(q_count=0)),
+            low=Count("id", filter=Q(q_count__lt=10, is_active=True)),
+        )
+        pools_count = pool_agg["total"] or 0
+        active_pools_count = pool_agg["active"] or 0
+        action_required_pools_count = pool_agg["empty"] or 0
+        pools_requiring_questions = pool_agg["low"] or 0
+
+        ie_agg = IntegrityEvent.objects.filter(
             attempt__is_simulation=False,
             attempt__candidate__is_simulation=False,
+        ).aggregate(
+            total=Count("id"),
+            unreviewed=Count("id", filter=Q(is_reviewed=False)),
+            reviewed=Count("id", filter=Q(is_reviewed=True)),
         )
-        integrity_events_count = real_integrity_events.count()
-        unreviewed_integrity_count = real_integrity_events.filter(is_reviewed=False).count()
-        reviewed_integrity_count = real_integrity_events.filter(is_reviewed=True).count()
+        integrity_events_count = ie_agg["total"] or 0
+        unreviewed_integrity_count = ie_agg["unreviewed"] or 0
+        reviewed_integrity_count = ie_agg["reviewed"] or 0
 
         recent_activities = []
         for log in AssessmentAuditLog.objects.select_related("performed_by").order_by("-timestamp")[:15]:
@@ -276,6 +312,16 @@ class AdminCollegeListView(APIView):
         queryset = College.objects.annotate(
             annotated_candidates_count=Count("candidates", distinct=True),
             annotated_assessments_count=Count("assigned_assessments", distinct=True),
+            annotated_active_attempts_count=Count(
+                "candidates__attempts",
+                filter=Q(
+                    candidates__attempts__state__in=[
+                        AssessmentAttempt.State.CREATED,
+                        AssessmentAttempt.State.IN_PROGRESS,
+                    ]
+                ),
+                distinct=True,
+            ),
         ).order_by("name")
 
         search = request.query_params.get("search", "").strip()
@@ -509,12 +555,74 @@ class AdminCollegeImportCandidatesView(APIView):
 # ASSESSMENTS MODULE
 # ==============================================================================
 
+def _build_admin_assessment_queryset():
+    return (
+        Assessment.objects.select_related("pdf_document")
+        .annotate(
+            annotated_eligible_candidates_count=Count("eligible_candidates", distinct=True),
+            annotated_attempts_count=Count("attempts", distinct=True),
+            annotated_in_progress_count=Count(
+                "attempts",
+                filter=Q(attempts__state__in=[AssessmentAttempt.State.CREATED, AssessmentAttempt.State.IN_PROGRESS]),
+                distinct=True,
+            ),
+            annotated_submitted_count=Count(
+                "attempts",
+                filter=Q(
+                    attempts__state__in=[
+                        AssessmentAttempt.State.SUBMITTED,
+                        AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
+                    ]
+                ),
+                distinct=True,
+            ),
+            annotated_started_attempts_count=Count(
+                "attempts",
+                filter=Q(attempts__started_at__isnull=False, attempts__is_simulation=False),
+                distinct=True,
+            ),
+        )
+        .prefetch_related(
+            "eligible_colleges",
+            Prefetch("assessment_drives", queryset=DriveAssessment.objects.select_related("drive")),
+            "section_allocations__section",
+            Prefetch(
+                "questions",
+                queryset=QuestionBank.objects.filter(is_active=True)
+                .select_related("section")
+                .only("id", "section_id", "section_type", "is_active"),
+            ),
+            Prefetch(
+                "pool_sources",
+                queryset=AssessmentPoolSource.objects.filter(pool__is_active=True)
+                .select_related("pool")
+                .prefetch_related(
+                    Prefetch(
+                        "pool__items",
+                        queryset=QuestionPoolItem.objects.filter(question__is_active=True)
+                        .select_related("question__section")
+                        .only(
+                            "id",
+                            "pool_id",
+                            "question_id",
+                            "question__id",
+                            "question__section_id",
+                            "question__section_type",
+                            "question__is_active",
+                        ),
+                    )
+                ),
+            ),
+        )
+    )
+
+
 class AdminAssessmentListView(APIView):
     permission_classes = [IsCSLAdminUser]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request):
-        queryset = Assessment.objects.select_related("pdf_document").prefetch_related("eligible_colleges", "attempts", "section_allocations__section", "questions").all().order_by("-created_at")
+        queryset = _build_admin_assessment_queryset().order_by("-created_at")
         status_param = request.query_params.get("status", "").strip().upper()
         if status_param in Assessment.Status.values:
             queryset = queryset.filter(status=status_param)
@@ -575,7 +683,8 @@ class AdminAssessmentListView(APIView):
                 details={"code": assessment.code, "title": assessment.title},
             )
 
-        return Response(AdminAssessmentDetailSerializer(assessment).data, status=status.HTTP_201_CREATED)
+        created_prefetched = _build_admin_assessment_queryset().get(pk=assessment.pk)
+        return Response(AdminAssessmentDetailSerializer(created_prefetched).data, status=status.HTTP_201_CREATED)
 
 
 class AdminAssessmentDetailView(APIView):
@@ -584,7 +693,7 @@ class AdminAssessmentDetailView(APIView):
 
     def get(self, request, pk):
         assessment = get_object_or_404(
-            Assessment.objects.prefetch_related("eligible_colleges", "attempts"),
+            _build_admin_assessment_queryset(),
             pk=pk,
         )
         return Response(AdminAssessmentDetailSerializer(assessment).data)
@@ -662,7 +771,8 @@ class AdminAssessmentDetailView(APIView):
                 details={"updated_fields": list(request.data.keys())},
             )
 
-        return Response(AdminAssessmentDetailSerializer(updated).data)
+        updated_prefetched = _build_admin_assessment_queryset().get(pk=updated.pk)
+        return Response(AdminAssessmentDetailSerializer(updated_prefetched).data)
 
     def delete(self, request, pk):
         assessment = get_object_or_404(Assessment, pk=pk)
@@ -894,10 +1004,11 @@ class AdminAssessmentAssignCollegesView(APIView):
 
         try:
             updated = assign_colleges_to_assessment(assessment, college_ids, user=request.user)
+            updated_prefetched = _build_admin_assessment_queryset().get(pk=updated.pk)
             return Response({
-                "message": f"Successfully updated college assignments for '{updated.title}' ({updated.eligible_colleges.count()} institution(s) enrolled).",
-                "eligible_colleges": [{"id": c.id, "name": c.name, "code": c.code} for c in updated.eligible_colleges.all()],
-                "assessment": AdminAssessmentDetailSerializer(updated).data,
+                "message": f"Successfully updated college assignments for '{updated_prefetched.title}' ({len(updated_prefetched.eligible_colleges.all())} institution(s) enrolled).",
+                "eligible_colleges": [{"id": c.id, "name": c.name, "code": c.code} for c in updated_prefetched.eligible_colleges.all()],
+                "assessment": AdminAssessmentDetailSerializer(updated_prefetched).data,
             })
         except Exception as e:
             return format_validation_error_response(e)
@@ -2456,9 +2567,29 @@ class AdminLiveAttemptsView(APIView):
     permission_classes = [IsCSLAdminUser]
 
     def get(self, request):
-        queryset = AssessmentAttempt.objects.filter(is_simulation=False).select_related("candidate__college_ref", "assessment").prefetch_related(
-            "question_snapshots", "integrity_events"
-        ).order_by("-created_at")
+        pending_code_subquery = CodeSubmission.objects.filter(
+            attempt_id=OuterRef("pk"),
+            review_status__in=[
+                CodeSubmission.ReviewStatus.PENDING_REVIEW,
+                CodeSubmission.ReviewStatus.UNDER_REVIEW,
+            ],
+        )
+        queryset = (
+            AssessmentAttempt.objects.filter(is_simulation=False)
+            .select_related("candidate__college_ref", "assessment", "config")
+            .prefetch_related("assessment__section_allocations")
+            .annotate(
+                annotated_answered_count=Count(
+                    "question_snapshots",
+                    filter=~Q(question_snapshots__selected_option=""),
+                    distinct=True,
+                ),
+                annotated_total_questions=Count("question_snapshots", distinct=True),
+                annotated_integrity_events_count=Count("integrity_events", distinct=True),
+                annotated_pending_code_eval=Exists(pending_code_subquery),
+            )
+            .order_by("-created_at")
+        )
 
         assessment_id = request.query_params.get("assessment_id", "").strip()
         if assessment_id:
@@ -4247,7 +4378,16 @@ class AdminDriveListCreateView(APIView):
     permission_classes = [IsCSLAdminUser]
 
     def get(self, request):
-        qs = Drive.objects.prefetch_related("drive_assessments", "eligible_colleges", "registrations", "invitations").all()
+        qs = Drive.objects.annotate(
+            annotated_assessments_count=Count("drive_assessments", distinct=True),
+            annotated_registrations_count=Count("registrations", distinct=True),
+            annotated_eligible_colleges_count=Count("eligible_colleges", distinct=True),
+            annotated_active_invitations_count=Count(
+                "invitations",
+                filter=Q(invitations__is_active=True),
+                distinct=True,
+            ),
+        ).all()
         search = request.query_params.get("search", "").strip()
         if search:
             qs = qs.filter(Q(name__icontains=search) | Q(code__icontains=search) | Q(description__icontains=search))

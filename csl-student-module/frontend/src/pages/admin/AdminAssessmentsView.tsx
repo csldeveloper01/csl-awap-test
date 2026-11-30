@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { queryClient } from '../../main';
+import {
+  adminKeys,
+  patchAssessmentInCaches,
+  prependAssessmentInCaches,
+  prependDriveInCaches,
+  prependSectionInCache,
+  removeAssessmentsFromCaches,
+  useDebouncedValue,
+} from '../../api/adminQueries';
 import { formatApiError } from '../../utils/errorFormatter';
 import { OdometerCard } from '../../components/admin/OdometerCard';
 import { useAdminTheme } from '../../utils/adminTheme';
@@ -84,12 +95,35 @@ export function AdminAssessmentsView({
 }: AdminAssessmentsViewProps) {
   const { tokens } = useAdminTheme();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [assessments, setAssessments] = useState<AdminAssessment[]>([]);
-  const [colleges, setColleges] = useState<AdminCollege[]>([]);
-  const [availableSections, setAvailableSections] = useState<AdminSection[]>([]);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+
+  const {
+    data: assessments = [],
+    isLoading: loading,
+  } = useQuery<AdminAssessment[]>({
+    queryKey: adminKeys.assessmentsList({ search: debouncedSearch, status: statusFilter }),
+    queryFn: () =>
+      getAdminAssessments({
+        search: debouncedSearch || undefined,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 45_000,
+  });
+
+  const { data: colleges = [] } = useQuery<AdminCollege[]>({
+    queryKey: adminKeys.collegesList({ is_active: 'true' }),
+    queryFn: () => getAdminColleges({ is_active: 'true' }),
+    staleTime: 60_000,
+  });
+
+  const { data: availableSections = [] } = useQuery<AdminSection[]>({
+    queryKey: adminKeys.sections,
+    queryFn: () => getAdminSections(),
+    staleTime: 120_000,
+  });
 
   // Full-Page 6-Step Assessment Creation Wizard State
   const [isCreatingWizard, setIsCreatingWizard] = useState(false);
@@ -124,8 +158,12 @@ export function AdminAssessmentsView({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
 
-  // Drive hierarchy state (Phase 2.2.2)
-  const [availableDrives, setAvailableDrives] = useState<AdminDrive[]>([]);
+  // Drive hierarchy state (Phase 2.2.2) - cached via React Query
+  const { data: availableDrives = [] } = useQuery<AdminDrive[]>({
+    queryKey: adminKeys.drivesRoot,
+    queryFn: () => fetchAdminDrives(),
+    staleTime: 60_000,
+  });
   const [driveFilter, setDriveFilter] = useState<'ALL' | 'STANDALONE' | 'DRIVE' | string>('ALL');
   const [createIsStandalone, setCreateIsStandalone] = useState(true);
   const [createSelectedDriveIds, setCreateSelectedDriveIds] = useState<string[]>([]);
@@ -178,7 +216,15 @@ export function AdminAssessmentsView({
 
   // Reusable Question Pools Linking State (Phase 2.1)
   const [poolSources, setPoolSources] = useState<AdminAssessmentPoolSource[]>([]);
-  const [availableQuestionPools, setAvailableQuestionPools] = useState<AdminQuestionPool[]>([]);
+  const { data: allQuestionPools = [] } = useQuery<AdminQuestionPool[]>({
+    queryKey: adminKeys.questionPoolsList({}),
+    queryFn: () => getAdminQuestionPools(),
+    staleTime: 60_000,
+  });
+  const availableQuestionPools = useMemo(
+    () => allQuestionPools.filter((p) => p.is_active !== false),
+    [allQuestionPools]
+  );
   const [loadingPoolSources, setLoadingPoolSources] = useState(false);
   const [showLinkPoolModal, setShowLinkPoolModal] = useState(false);
   const [linkPoolForm, setLinkPoolForm] = useState({
@@ -293,47 +339,6 @@ export function AdminAssessmentsView({
   };
   const [actionMessage, setActionMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  const fetchAssessments = async () => {
-    setLoading(true);
-    try {
-      const data = await getAdminAssessments({
-        search: search.trim() || undefined,
-        status: statusFilter === 'all' ? undefined : statusFilter,
-      });
-      setAssessments(data);
-    } catch (err) {
-      console.error('Failed to fetch assessments:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchColleges = async () => {
-    try {
-      const data = await getAdminColleges({ is_active: 'true' });
-      setColleges(data);
-    } catch (err) {
-      console.error('Failed to fetch colleges list:', err);
-    }
-  };
-
-  const fetchSections = async () => {
-    try {
-      const data = await getAdminSections();
-      setAvailableSections(data);
-    } catch (err) {
-      console.error('Failed to fetch reusable sections:', err);
-    }
-  };
-
-  useEffect(() => {
-    fetchAssessments();
-    fetchColleges();
-    fetchSections();
-    fetchAdminDrives().then(setAvailableDrives).catch(console.error);
-    getAdminQuestionPools().then(setAvailableQuestionPools).catch(console.error);
-  }, [search, statusFilter]);
-
   useEffect(() => {
     if (searchParams.get('create') === 'true' || initialCreateMode) {
       const driveIdFromParam = searchParams.get('driveId') || initialDriveId;
@@ -343,7 +348,8 @@ export function AdminAssessmentsView({
 
   const handleOpenDetail = async (
     assessmentOrId: AdminAssessment | string,
-    initialTab: 'overview' | 'questions' | 'colleges' | 'candidates' | 'audit' = 'overview'
+    initialTab: 'overview' | 'questions' | 'colleges' | 'candidates' | 'audit' = 'overview',
+    forceRefresh = false
   ) => {
     const assessmentId = typeof assessmentOrId === 'string' ? assessmentOrId : assessmentOrId.id;
     if (!assessmentId) return;
@@ -358,31 +364,62 @@ export function AdminAssessmentsView({
       return;
     }
 
-    if (typeof assessmentOrId !== 'string') {
-      setSelectedAssessment(assessmentOrId);
-    } else {
-      const match = assessments.find((a) => a.id === assessmentId);
-      if (match) setSelectedAssessment(match);
+    const summaryMatch =
+      typeof assessmentOrId !== 'string'
+        ? assessmentOrId
+        : assessments.find((a) => a.id === assessmentId) || null;
+    if (summaryMatch) {
+      setSelectedAssessment(summaryMatch);
+      setSelectedCollegeIdsForAssign(
+        Array.isArray(summaryMatch.eligible_colleges) ? summaryMatch.eligible_colleges.map((c) => c.id) : []
+      );
+    }
+
+    const cachedDetail = queryClient.getQueryData<AdminAssessmentDetail>(adminKeys.assessmentDetail(assessmentId));
+    const cachedPools = queryClient.getQueryData<AdminAssessmentPoolSource[]>(adminKeys.assessmentPoolSources(assessmentId));
+    if (cachedDetail) {
+      setAssessmentDetail(cachedDetail);
+      setSelectedAssessment(cachedDetail);
+      if (Array.isArray(cachedDetail.eligible_colleges)) {
+        setSelectedCollegeIdsForAssign(cachedDetail.eligible_colleges.map((c) => c.id));
+      }
+    }
+    if (cachedPools) {
+      setPoolSources(cachedPools);
     }
 
     setDetailTab(initialTab);
     setCollegeAssignError(null);
     setCollegeSearchQuery('');
     setShowDetailModal(true);
-    setLoadingDetail(true);
     setDetailError(null);
+    if (!cachedDetail || forceRefresh) {
+      setLoadingDetail(true);
+    }
 
     try {
-      const detail = await getAdminAssessmentDetail(assessmentId);
+      const [detail, poolsData] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentDetail(assessmentId),
+          queryFn: () => getAdminAssessmentDetail(assessmentId),
+          staleTime: forceRefresh ? 0 : 45_000,
+        }),
+        queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentPoolSources(assessmentId),
+          queryFn: () => getAdminAssessmentPoolSources(assessmentId),
+          staleTime: forceRefresh ? 0 : 45_000,
+        }),
+      ]);
       setAssessmentDetail(detail);
       setSelectedAssessment(detail);
+      setPoolSources(poolsData);
       const colIds = Array.isArray(detail.eligible_colleges)
         ? detail.eligible_colleges.map((c) => c.id)
         : [];
       setSelectedCollegeIdsForAssign(colIds);
-      fetchCandidatesForAssessment(assessmentId);
-      fetchPoolSourcesForAssessment(assessmentId);
-      getAdminQuestionPools({ is_active: true }).then(setAvailableQuestionPools).catch(() => {});
+      if (initialTab === 'candidates') {
+        void fetchCandidatesForAssessment(assessmentId);
+      }
     } catch (err: any) {
       console.error('Failed to fetch assessment detail:', err);
       const status = err?.response?.status;
@@ -424,9 +461,11 @@ export function AdminAssessmentsView({
     try {
       const res = await prepareAdminAssessment(assessment.id);
       setActionMessage({ text: res.message, type: 'success' });
-      fetchAssessments();
+      const nextStatus = (res.status || 'READY') as AdminAssessment['status'];
+      patchAssessmentInCaches({ id: assessment.id, status: nextStatus } as AdminAssessment);
       if (assessmentDetail && assessmentDetail.id === assessment.id) {
-        handleOpenDetail(assessment);
+        setAssessmentDetail((prev) => (prev ? { ...prev, status: nextStatus } : prev));
+        setSelectedAssessment((prev) => (prev ? { ...prev, status: nextStatus } : prev));
       }
     } catch (err: any) {
       setActionMessage({ text: formatApiError(err, 'Failed to prepare assessment.'), type: 'error' });
@@ -438,9 +477,16 @@ export function AdminAssessmentsView({
     try {
       const res = await openAdminAssessment(assessment.id);
       setActionMessage({ text: res.message, type: 'success' });
-      fetchAssessments();
+      const patch = {
+        id: assessment.id,
+        status: res.status || 'OPEN',
+        is_open: true,
+        opened_at: res.opened_at,
+      } as Partial<AdminAssessment>;
+      patchAssessmentInCaches(patch as AdminAssessment);
       if (assessmentDetail && assessmentDetail.id === assessment.id) {
-        handleOpenDetail(assessment);
+        setAssessmentDetail((prev) => (prev ? { ...prev, ...patch } : prev));
+        setSelectedAssessment((prev) => (prev ? { ...prev, ...patch } : prev));
       }
     } catch (err: any) {
       setActionMessage({ text: formatApiError(err, 'Failed to open assessment.'), type: 'error' });
@@ -461,10 +507,18 @@ export function AdminAssessmentsView({
       const res = await closeAdminAssessment(selectedAssessment.id, closePolicy);
       setActionMessage({ text: res.message, type: 'success' });
       setShowCloseModal(false);
-      fetchAssessments();
+      const patch = {
+        id: selectedAssessment.id,
+        status: res.status || 'CLOSED',
+        is_open: false,
+        closed_at: res.closed_at,
+        close_policy: res.close_policy,
+      } as Partial<AdminAssessment>;
+      patchAssessmentInCaches(patch as AdminAssessment);
       if (assessmentDetail && assessmentDetail.id === selectedAssessment.id) {
-        handleOpenDetail(selectedAssessment);
+        setAssessmentDetail((prev) => (prev ? { ...prev, ...patch } : prev));
       }
+      setSelectedAssessment((prev) => (prev ? { ...prev, ...patch } : prev));
     } catch (err: any) {
       setActionMessage({ text: formatApiError(err, 'Failed to close assessment.'), type: 'error' });
     } finally {
@@ -482,7 +536,7 @@ export function AdminAssessmentsView({
     try {
       const res = await deleteAdminAssessment(assessment.id);
       setActionMessage({ text: res.message, type: 'success' });
-      setAssessments((prev) => prev.filter((a) => a.id !== assessment.id));
+      removeAssessmentsFromCaches([assessment.id]);
       setSelectedAssessmentIds((prev) => prev.filter((id) => id !== assessment.id));
       if (selectedAssessment?.id === assessment.id) {
         setShowDetailModal(false);
@@ -515,7 +569,12 @@ export function AdminAssessmentsView({
       const res = await bulkDeleteAdminAssessments(selectedAssessmentIds);
       setActionMessage({ text: res.message, type: 'success' });
       setSelectedAssessmentIds([]);
-      fetchAssessments();
+      if (Array.isArray(res.deleted_ids) && res.deleted_ids.length > 0) {
+        removeAssessmentsFromCaches(res.deleted_ids);
+      }
+      if (res.archived_count > 0 || !res.deleted_ids) {
+        void queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
+      }
     } catch (err: any) {
       const msg = formatApiError(err, 'Failed to delete assessments.');
       setActionMessage({ text: msg, type: 'error' });
@@ -531,20 +590,28 @@ export function AdminAssessmentsView({
     try {
       const res = await archiveAdminAssessment(assessment.id);
       setActionMessage({ text: res.message, type: 'success' });
-      fetchAssessments();
+      patchAssessmentInCaches({ id: assessment.id, status: res.status || 'ARCHIVED', is_open: false } as AdminAssessment);
     } catch (err: any) {
       setActionMessage({ text: formatApiError(err, 'Failed to archive assessment.'), type: 'error' });
     }
   };
 
-  const fetchCandidatesForAssessment = async (assessmentId: string) => {
+  const fetchCandidatesForAssessment = async (assessmentId: string, force = false) => {
     try {
       setLoadingCandidates(true);
       const [assignedRes, candidatesRes] = await Promise.all([
-        getAdminAssessmentCandidates(assessmentId),
-        getAdminCandidates(),
+        queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentCandidates(assessmentId),
+          queryFn: () => getAdminAssessmentCandidates(assessmentId),
+          staleTime: force ? 0 : 45_000,
+        }),
+        queryClient.fetchQuery({
+          queryKey: adminKeys.candidatesList('', ''),
+          queryFn: () => getAdminCandidates(),
+          staleTime: force ? 0 : 45_000,
+        }),
       ]);
-            setSelectedCandidateIdsForAssign((assignedRes.candidates || []).map((c: any) => c.id));
+      setSelectedCandidateIdsForAssign((assignedRes.candidates || []).map((c: any) => c.id));
       setAllCandidates(candidatesRes || []);
     } catch (err) {
       console.error('Failed to load candidate assignments:', err);
@@ -559,7 +626,7 @@ export function AdminAssessmentsView({
     try {
       const res = await assignAdminAssessmentCandidates(assessmentDetail.id, selectedCandidateIdsForAssign);
       setActionMessage({ text: res.message || 'Direct candidate eligibility updated successfully.', type: 'success' });
-      fetchCandidatesForAssessment(assessmentDetail.id);
+      await fetchCandidatesForAssessment(assessmentDetail.id, true);
     } catch (err: any) {
       setActionMessage({ text: formatApiError(err, 'Failed to update candidate assignments.'), type: 'error' });
     } finally {
@@ -574,17 +641,20 @@ export function AdminAssessmentsView({
     try {
       const res = await assignAdminAssessmentColleges(assessmentDetail.id, selectedCollegeIdsForAssign);
       setActionMessage({ text: res.message || 'College assignments saved successfully.', type: 'success' });
-      if (res.assessment) {
-        setAssessmentDetail(res.assessment);
-        setSelectedAssessment(res.assessment);
-      } else {
-        const freshDetail = await getAdminAssessmentDetail(assessmentDetail.id);
+      const freshDetail =
+        res.assessment ||
+        (await queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentDetail(assessmentDetail.id),
+          queryFn: () => getAdminAssessmentDetail(assessmentDetail.id),
+          staleTime: 0,
+        }));
+      if (freshDetail) {
         setAssessmentDetail(freshDetail);
         setSelectedAssessment(freshDetail);
+        patchAssessmentInCaches(freshDetail);
       }
-      const updatedColleges = res.eligible_colleges || [];
+      const updatedColleges = res.eligible_colleges || freshDetail?.eligible_colleges || [];
       setSelectedCollegeIdsForAssign(updatedColleges.map((c) => c.id));
-      fetchAssessments();
     } catch (err: any) {
       const errFormatted = formatApiError(err, 'Failed to assign colleges.');
       setCollegeAssignError(errFormatted);
@@ -595,10 +665,14 @@ export function AdminAssessmentsView({
   };
 
   // Reusable Question Pools Handlers (Phase 2.1)
-  const fetchPoolSourcesForAssessment = async (assessmentId: string) => {
+  const fetchPoolSourcesForAssessment = async (assessmentId: string, force = false) => {
     try {
       setLoadingPoolSources(true);
-      const data = await getAdminAssessmentPoolSources(assessmentId);
+      const data = await queryClient.fetchQuery({
+        queryKey: adminKeys.assessmentPoolSources(assessmentId),
+        queryFn: () => getAdminAssessmentPoolSources(assessmentId),
+        staleTime: force ? 0 : 45_000,
+      });
       setPoolSources(data);
     } catch {
       // ignore
@@ -631,10 +705,17 @@ export function AdminAssessmentsView({
         randomize: linkPoolForm.randomize,
       });
       setShowLinkPoolModal(false);
-      await fetchPoolSourcesForAssessment(assessmentDetail.id);
-      const freshDetail = await getAdminAssessmentDetail(assessmentDetail.id);
+      const [_, freshDetail] = await Promise.all([
+        fetchPoolSourcesForAssessment(assessmentDetail.id, true),
+        queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentDetail(assessmentDetail.id),
+          queryFn: () => getAdminAssessmentDetail(assessmentDetail.id),
+          staleTime: 0,
+        }),
+      ]);
       setAssessmentDetail(freshDetail);
       setSelectedAssessment(freshDetail);
+      patchAssessmentInCaches(freshDetail);
     } catch (err: unknown) {
       setLinkPoolError(formatApiError(err, 'Failed to link question pool.'));
     } finally {
@@ -647,10 +728,17 @@ export function AdminAssessmentsView({
     if (!window.confirm('Unlink this question pool from the assessment?')) return;
     try {
       await unlinkAdminAssessmentPoolSource(assessmentDetail.id, sourceId);
-      await fetchPoolSourcesForAssessment(assessmentDetail.id);
-      const freshDetail = await getAdminAssessmentDetail(assessmentDetail.id);
+      const [_, freshDetail] = await Promise.all([
+        fetchPoolSourcesForAssessment(assessmentDetail.id, true),
+        queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentDetail(assessmentDetail.id),
+          queryFn: () => getAdminAssessmentDetail(assessmentDetail.id),
+          staleTime: 0,
+        }),
+      ]);
       setAssessmentDetail(freshDetail);
       setSelectedAssessment(freshDetail);
+      patchAssessmentInCaches(freshDetail);
     } catch (err: unknown) {
       alert(formatApiError(err, 'Failed to unlink question pool.'));
     }
@@ -681,10 +769,17 @@ export function AdminAssessmentsView({
     if (!window.confirm(`Remove question #${questionId} from this assessment pool?\n\nThe question will remain safely in the Question Bank.`)) return;
     try {
       await removeAdminAssessmentQuestion(assessmentDetail.id, questionId);
-      const freshDetail = await getAdminAssessmentDetail(assessmentDetail.id);
+      const [freshDetail, qs] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentDetail(assessmentDetail.id),
+          queryFn: () => getAdminAssessmentDetail(assessmentDetail.id),
+          staleTime: 0,
+        }),
+        getAdminQuestions({ assessment_id: assessmentDetail.id, section_id: sec.section_id }),
+      ]);
       setAssessmentDetail(freshDetail);
       setSelectedAssessment(freshDetail);
-      const qs = await getAdminQuestions({ assessment_id: assessmentDetail.id, section_id: sec.section_id });
+      patchAssessmentInCaches(freshDetail);
       setSectionQuestions((prev) => ({ ...prev, [sec.section_id]: qs }));
     } catch (err: any) {
       alert(formatApiError(err, 'Failed to remove question from assessment pool.'));
@@ -715,10 +810,17 @@ export function AdminAssessmentsView({
     setAddingBankQuestions(true);
     try {
       await addAdminAssessmentQuestions(assessmentDetail.id, selectedBankQuestionIds);
-      const freshDetail = await getAdminAssessmentDetail(assessmentDetail.id);
+      const [freshDetail, qs] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentDetail(assessmentDetail.id),
+          queryFn: () => getAdminAssessmentDetail(assessmentDetail.id),
+          staleTime: 0,
+        }),
+        getAdminQuestions({ assessment_id: assessmentDetail.id, section_id: targetSectionForAdd.section_id }),
+      ]);
       setAssessmentDetail(freshDetail);
       setSelectedAssessment(freshDetail);
-      const qs = await getAdminQuestions({ assessment_id: assessmentDetail.id, section_id: targetSectionForAdd.section_id });
+      patchAssessmentInCaches(freshDetail);
       setSectionQuestions((prev) => ({ ...prev, [targetSectionForAdd.section_id]: qs }));
       setShowAddQuestionsModal(false);
       setTargetSectionForAdd(null);
@@ -751,9 +853,14 @@ export function AdminAssessmentsView({
     setReplacingAction(true);
     try {
       await replaceAdminAssessmentQuestion(assessmentDetail.id, replacingQuestion.id, selectedReplacementId);
-      const freshDetail = await getAdminAssessmentDetail(assessmentDetail.id);
+      const freshDetail = await queryClient.fetchQuery({
+        queryKey: adminKeys.assessmentDetail(assessmentDetail.id),
+        queryFn: () => getAdminAssessmentDetail(assessmentDetail.id),
+        staleTime: 0,
+      });
       setAssessmentDetail(freshDetail);
       setSelectedAssessment(freshDetail);
+      patchAssessmentInCaches(freshDetail);
       if (targetSectionForReplace) {
         const qs = await getAdminQuestions({ assessment_id: assessmentDetail.id, section_id: targetSectionForReplace.section_id });
         setSectionQuestions((prev) => ({ ...prev, [targetSectionForReplace.section_id]: qs }));
@@ -951,7 +1058,21 @@ export function AdminAssessmentsView({
       });
       setWizardCreatedDriveIds([]);
       setWizardStep(6);
-      fetchAssessments();
+      if (created?.id) {
+        if (createForm.selected_pool_ids && createForm.selected_pool_ids.length > 0) {
+          const freshCreated = await queryClient.fetchQuery({
+            queryKey: adminKeys.assessmentDetail(created.id),
+            queryFn: () => getAdminAssessmentDetail(created.id),
+            staleTime: 0,
+          });
+          prependAssessmentInCaches(freshCreated);
+        } else {
+          prependAssessmentInCaches(created);
+        }
+        if (!createIsStandalone && createSelectedDriveIds.length > 0) {
+          void queryClient.invalidateQueries({ queryKey: adminKeys.drivesRoot });
+        }
+      }
       setActionMessage({ text: `Assessment "${createForm.title}" created successfully in DRAFT state.`, type: 'success' });
     } catch (err: any) {
       setCreateError(formatApiError(err, 'Failed to create assessment.'));
@@ -1105,12 +1226,12 @@ export function AdminAssessmentsView({
         await uploadAdminAssessmentPdf(editForm.id, editPdfFile);
       }
       setShowEditModal(false);
-      fetchAssessments();
+      patchAssessmentInCaches(updated);
       if (selectedAssessment?.id === editForm.id) {
-        setSelectedAssessment((prev) => (prev ? { ...prev, ...updated } : null));
-        if (assessmentDetail?.id === editForm.id) {
-          handleOpenDetail(updated);
-        }
+        setSelectedAssessment(updated);
+      }
+      if (assessmentDetail?.id === editForm.id) {
+        setAssessmentDetail(updated);
       }
       setActionMessage({ text: `Assessment "${editForm.title}" updated successfully.`, type: 'success' });
     } catch (err: any) {
@@ -1139,8 +1260,7 @@ export function AdminAssessmentsView({
         is_active: true,
       });
 
-      // Refresh available sections
-      await fetchSections();
+      prependSectionInCache(newSec);
 
       // Automatically add new section to the active modal's draft allocations without duplicates
       const draftItem: AssessmentSectionDraft = {
@@ -1323,8 +1443,9 @@ export function AdminAssessmentsView({
         eligible_college_ids: inlineDriveForm.eligible_college_ids,
       });
 
-      const refreshedDrives = await fetchAdminDrives();
-      setAvailableDrives(refreshedDrives);
+      if (created) {
+        prependDriveInCaches(created);
+      }
 
       if (created?.id) {
         if (inlineDriveTarget === 'create') {
@@ -1357,7 +1478,7 @@ export function AdminAssessmentsView({
             // ignore if already removed or linked
           }
         }
-        fetchAdminDrives().then(setAvailableDrives).catch(() => {});
+        queryClient.invalidateQueries({ queryKey: adminKeys.drivesRoot });
       }
     }
     setWizardCreatedDriveIds([]);

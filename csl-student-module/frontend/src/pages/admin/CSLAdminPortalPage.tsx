@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback, memo } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api';
 import {
   getAdminMe,
@@ -12,6 +13,7 @@ import {
   type AdminAssessment,
   type AdminCollege,
 } from '../../api/admin';
+import { adminKeys, setAuthUserInCache } from '../../api/adminQueries';
 import { queryClient } from '../../main';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AdminOverviewView } from './AdminOverviewView';
@@ -28,6 +30,21 @@ import { AdminSentinelView } from './AdminSentinelView';
 import { AdminUsersView } from './AdminUsersView';
 import { AdminDrivesView } from './AdminDrivesView';
 import { AdminDeveloperToolsView } from './AdminDeveloperToolsView';
+
+const MemoOverviewView = memo(AdminOverviewView);
+const MemoCollegesView = memo(AdminCollegesView);
+const MemoCandidatesView = memo(AdminCandidatesView);
+const MemoAssessmentsView = memo(AdminAssessmentsView);
+const MemoQuestionsView = memo(AdminQuestionsView);
+const MemoConfigView = memo(AdminConfigView);
+const MemoLiveAttemptsView = memo(AdminLiveAttemptsView);
+const MemoAttemptReviewView = memo(AdminAttemptReviewView);
+const MemoResultsView = memo(AdminResultsView);
+const MemoIntegrityEventsView = memo(AdminIntegrityEventsView);
+const MemoSentinelView = memo(AdminSentinelView);
+const MemoUsersView = memo(AdminUsersView);
+const MemoDrivesView = memo(AdminDrivesView);
+const MemoDeveloperToolsView = memo(AdminDeveloperToolsView);
 import { AccessibleModal } from '../../components/admin/AccessibleModal';
 import { StatusBadge } from '../../components/ui';
 import { useAdminTheme } from '../../utils/adminTheme';
@@ -73,32 +90,83 @@ interface NavGroup {
 
 export function CSLAdminPortalPage() {
   const { isDark, toggleTheme, tokens } = useAdminTheme();
-  const [adminUser, setAdminUser] = useState<AdminUser | null>(null);
-  const [loadingAuth, setLoadingAuth] = useState<boolean>(true);
-  const [stats, setStats] = useState<AdminStats | null>(null);
-  const [searchParams, setSearchParams] = useSearchParams();
-
-  const [portalAssessments, setPortalAssessments] = useState<AdminAssessment[]>([]);
-  const [portalColleges, setPortalColleges] = useState<AdminCollege[]>([]);
-
-  const loadPortalAssessmentsAndColleges = async () => {
+  const [hasTabAuthFlag, setHasTabAuthFlag] = useState<boolean>(() => {
     try {
-      const [assData, colData] = await Promise.all([
-        getAdminAssessments().catch(() => [] as AdminAssessment[]),
-        getAdminColleges().catch(() => [] as AdminCollege[]),
-      ]);
-      setPortalAssessments(assData);
-      setPortalColleges(colData);
+      return sessionStorage.getItem(CSL_ADMIN_TAB_AUTH_KEY) === 'true';
     } catch {
-      // handled per request
+      return false;
     }
-  };
+  });
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get('tab') || 'overview';
+  const reviewAttemptId = searchParams.get('attemptId');
+  const assessmentIdFromQuery = searchParams.get('assessmentId');
+  const fromTab = searchParams.get('fromTab') || 'live';
+
+  const {
+    data: adminUserData = null,
+    isLoading: isMeLoading,
+    isError: isMeError,
+  } = useQuery<AdminUser | null>({
+    queryKey: adminKeys.me,
+    queryFn: async () => {
+      const data = await getAdminMe();
+      if (data && (data.is_staff || data.is_superuser || data.role === 'ADMIN')) {
+        return data;
+      }
+      throw new Error('Unauthorized admin account');
+    },
+    enabled: hasTabAuthFlag,
+    retry: false,
+    staleTime: 5 * 60_000,
+  });
 
   useEffect(() => {
-    if (adminUser) {
-      loadPortalAssessmentsAndColleges();
+    if (isMeError && hasTabAuthFlag) {
+      try {
+        sessionStorage.removeItem(CSL_ADMIN_TAB_AUTH_KEY);
+      } catch {
+        // ignore
+      }
+      queryClient.removeQueries({ queryKey: ['admin'] });
+      setHasTabAuthFlag(false);
     }
-  }, [adminUser]);
+  }, [isMeError, hasTabAuthFlag]);
+
+  const adminUser = hasTabAuthFlag ? adminUserData : null;
+  const loadingAuth = hasTabAuthFlag && isMeLoading && !adminUserData;
+  const isAuthorizedAdmin = Boolean(
+    adminUser && (adminUser.is_staff || adminUser.is_superuser || adminUser.role === 'ADMIN')
+  );
+
+  const [showReassessModal, setShowReassessModal] = useState(false);
+
+  const { data: stats = null } = useQuery<AdminStats>({
+    queryKey: adminKeys.stats,
+    queryFn: () => getAdminStats(),
+    enabled: isAuthorizedAdmin,
+    staleTime: 30_000,
+  });
+
+  const { data: portalAssessments = [] } = useQuery<AdminAssessment[]>({
+    queryKey: adminKeys.assessmentsList(),
+    queryFn: () => getAdminAssessments(),
+    enabled:
+      isAuthorizedAdmin &&
+      (activeTab === 'drives' || activeTab === 'sentinel' || showReassessModal),
+    staleTime: 45_000,
+  });
+
+  const { data: portalColleges = [] } = useQuery<AdminCollege[]>({
+    queryKey: adminKeys.collegesList(),
+    queryFn: () => getAdminColleges(),
+    enabled: isAuthorizedAdmin && activeTab === 'drives',
+    staleTime: 60_000,
+  });
+
+  const refreshAssessmentsOnly = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
+  }, []);
 
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState<boolean>(() => {
     return localStorage.getItem('csl_admin_sidebar_collapsed') === 'true';
@@ -185,7 +253,6 @@ export function CSLAdminPortalPage() {
     });
   };
 
-  const [showReassessModal, setShowReassessModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [undoToast, setUndoToast] = useState<string | null>(null);
@@ -196,6 +263,10 @@ export function CSLAdminPortalPage() {
     setPendingUndoAct(act);
   };
 
+  const loadStatsData = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: adminKeys.stats });
+  }, []);
+
   const handleConfirmUndo = async () => {
     if (!pendingUndoAct) return;
     setUndoing(true);
@@ -205,6 +276,8 @@ export function CSLAdminPortalPage() {
       setPendingUndoAct(null);
       setTimeout(() => setUndoToast(null), 4000);
       loadStatsData();
+      void queryClient.invalidateQueries({ queryKey: adminKeys.drivesRoot });
+      void queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
     } catch (err: any) {
       alert(err.response?.data?.error || err.response?.data?.detail || 'Failed to revert action.');
     } finally {
@@ -212,63 +285,17 @@ export function CSLAdminPortalPage() {
     }
   };
 
-  const activeTab = searchParams.get('tab') || 'overview';
-  const reviewAttemptId = searchParams.get('attemptId');
-  const assessmentIdFromQuery = searchParams.get('assessmentId');
-  const fromTab = searchParams.get('fromTab') || 'live';
-
-  const loadStatsData = () => {
-    getAdminStats()
-      .then((data) => setStats(data))
-      .catch(() => {});
-  };
-
-  useEffect(() => {
-    let isTabVerified = false;
-    try {
-      isTabVerified = sessionStorage.getItem(CSL_ADMIN_TAB_AUTH_KEY) === 'true';
-    } catch {
-      isTabVerified = false;
-    }
-
-    if (!isTabVerified) {
-      setAdminUser(null);
-      setLoadingAuth(false);
-      return;
-    }
-
-    getAdminMe()
-      .then((data) => {
-        if (data && (data.is_staff || data.is_superuser || data.role === 'ADMIN')) {
-          setAdminUser(data);
-          loadStatsData();
-        } else {
-          sessionStorage.removeItem(CSL_ADMIN_TAB_AUTH_KEY);
-          queryClient.clear();
-          setAdminUser(null);
-        }
-      })
-      .catch(() => {
-        sessionStorage.removeItem(CSL_ADMIN_TAB_AUTH_KEY);
-        queryClient.clear();
-        setAdminUser(null);
-      })
-      .finally(() => {
-        setLoadingAuth(false);
-      });
-  }, []);
-
-  const handleLoginSuccess = (admin: AdminUser) => {
+  const handleLoginSuccess = useCallback((admin: AdminUser) => {
     try {
       sessionStorage.setItem(CSL_ADMIN_TAB_AUTH_KEY, 'true');
     } catch {
       // ignore
     }
-    setAdminUser(admin);
-    loadStatsData();
-  };
+    setAuthUserInCache(admin);
+    setHasTabAuthFlag(true);
+  }, []);
 
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
     try {
       await api.post('/logout/');
     } catch {
@@ -276,31 +303,43 @@ export function CSLAdminPortalPage() {
     } finally {
       try {
         sessionStorage.removeItem(CSL_ADMIN_TAB_AUTH_KEY);
-        queryClient.clear();
+        queryClient.removeQueries({ queryKey: ['admin'] });
       } catch {
         // ignore
       }
-      setAdminUser(null);
+      setHasTabAuthFlag(false);
       setSearchParams({ tab: 'overview' });
     }
-  };
+  }, [setSearchParams]);
 
-  const setActiveTab = (tabKey: string) => {
+  const setActiveTab = useCallback((tabKey: string) => {
     setSearchParams({ tab: tabKey });
     setMobileMenuOpen(false);
-  };
+  }, [setSearchParams]);
 
-  const handleOpenReview = (attemptId: string) => {
+  const handleOpenReview = useCallback((attemptId: string) => {
     setSearchParams({
       tab: 'review',
       attemptId,
       fromTab: activeTab !== 'review' ? activeTab : 'live',
     });
-  };
+  }, [setSearchParams, activeTab]);
 
-  const handleBackFromReview = () => {
+  const handleBackFromReview = useCallback(() => {
     setSearchParams({ tab: fromTab });
-  };
+  }, [setSearchParams, fromTab]);
+
+  const handleNavigateToQuestions = useCallback((assessmentId?: string) => {
+    setSearchParams({ tab: 'questions', ...(assessmentId ? { assessmentId } : {}) });
+  }, [setSearchParams]);
+
+  const handleClearAssessmentId = useCallback(() => {
+    setSearchParams({ tab: 'assessments' });
+  }, [setSearchParams]);
+
+  const handleNavigateToCreateAssessment = useCallback((driveId?: string) => {
+    setSearchParams({ tab: 'assessments', create: 'true', ...(driveId ? { driveId } : {}) });
+  }, [setSearchParams]);
 
   const navGroups: NavGroup[] = useMemo(
     () => [
@@ -1000,51 +1039,43 @@ export function CSLAdminPortalPage() {
               backgroundColor: tokens.pageBg,
             }}
           >
-            {activeTab === 'overview' && <AdminOverviewView onNavigateTab={(tab) => setActiveTab(tab)} />}
-            {activeTab === 'colleges' && <AdminCollegesView />}
-            {activeTab === 'candidates' && <AdminCandidatesView onReviewAttempt={handleOpenReview} />}
+            {activeTab === 'overview' && <MemoOverviewView onNavigateTab={setActiveTab} />}
+            {activeTab === 'colleges' && <MemoCollegesView />}
+            {activeTab === 'candidates' && <MemoCandidatesView onReviewAttempt={handleOpenReview} />}
 
             {(activeTab === 'assessments' || activeTab === 'assessment') && (
-              <AdminAssessmentsView
+              <MemoAssessmentsView
                 initialAssessmentId={assessmentIdFromQuery || undefined}
-                onNavigateToQuestions={(assessmentId) => {
-                  setSearchParams({ tab: 'questions', ...(assessmentId ? { assessmentId } : {}) });
-                }}
-                onClearAssessmentId={() => {
-                  setSearchParams({ tab: 'assessments' });
-                }}
+                onNavigateToQuestions={handleNavigateToQuestions}
+                onClearAssessmentId={handleClearAssessmentId}
               />
             )}
 
             {activeTab === 'drives' && (
-              <AdminDrivesView
+              <MemoDrivesView
                 assessments={portalAssessments}
                 colleges={portalColleges}
-                onRefreshAssessments={loadPortalAssessmentsAndColleges}
-                onNavigateToCreateAssessment={(driveId) => {
-                  setSearchParams({ tab: 'assessments', create: 'true', ...(driveId ? { driveId } : {}) });
-                }}
+                onRefreshAssessments={refreshAssessmentsOnly}
+                onNavigateToCreateAssessment={handleNavigateToCreateAssessment}
               />
             )}
 
             {activeTab === 'questions' && (
-              <AdminQuestionsView initialAssessmentId={searchParams.get('assessmentId') || undefined} />
+              <MemoQuestionsView initialAssessmentId={assessmentIdFromQuery || undefined} />
             )}
 
-            {activeTab === 'config' && <AdminConfigView />}
-            {activeTab === 'users' && <AdminUsersView />}
+            {activeTab === 'config' && <MemoConfigView />}
+            {activeTab === 'users' && <MemoUsersView />}
             {activeTab === 'devtools' && (
-              <AdminDeveloperToolsView
-                isAuthorizedAdmin={Boolean(
-                  adminUser && (adminUser.is_staff || adminUser.is_superuser || adminUser.role === 'ADMIN')
-                )}
+              <MemoDeveloperToolsView
+                isAuthorizedAdmin={Boolean(isAuthorizedAdmin)}
               />
             )}
-            {activeTab === 'live' && <AdminLiveAttemptsView onReviewAttempt={handleOpenReview} />}
+            {activeTab === 'live' && <MemoLiveAttemptsView onReviewAttempt={handleOpenReview} />}
 
             {activeTab === 'review' &&
               (reviewAttemptId ? (
-                <AdminAttemptReviewView attemptId={reviewAttemptId} onBack={handleBackFromReview} />
+                <MemoAttemptReviewView attemptId={reviewAttemptId} onBack={handleBackFromReview} />
               ) : (
                 <div
                   style={{
@@ -1066,13 +1097,13 @@ export function CSLAdminPortalPage() {
                 </div>
               ))}
 
-            {activeTab === 'results' && <AdminResultsView onReviewAttempt={handleOpenReview} />}
+            {activeTab === 'results' && <MemoResultsView onReviewAttempt={handleOpenReview} />}
 
             {activeTab === 'sentinel' && (
-              <AdminSentinelView assessments={portalAssessments} onReviewAttempt={handleOpenReview} />
+              <MemoSentinelView assessments={portalAssessments} onReviewAttempt={handleOpenReview} />
             )}
 
-            {activeTab === 'integrity' && <AdminIntegrityEventsView onReviewAttempt={handleOpenReview} />}
+            {activeTab === 'integrity' && <MemoIntegrityEventsView onReviewAttempt={handleOpenReview} />}
           </main>
 
           {/* Resize Handle */}

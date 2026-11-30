@@ -1,4 +1,12 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  adminKeys,
+  patchPoolInCaches,
+  prependPoolInCaches,
+  removePoolFromCaches,
+  useDebouncedValue,
+} from '../../api/adminQueries';
 import {
   getAdminQuestionPools,
   createAdminQuestionPool,
@@ -48,15 +56,15 @@ export function AdminQuestionPoolsView({
   onNavigateToAssessment,
 }: AdminQuestionPoolsViewProps = {}) {
   const { tokens } = useAdminTheme();
+  const queryClient = useQueryClient();
 
-  const [pools, setPools] = useState<AdminQuestionPool[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string>('');
+  const [mutationError, setError] = useState<string>('');
   const [toastMsg, setToastMsg] = useState<string>('');
 
   // Layout & Filters
   const [viewLayout, setViewLayout] = useState<'GRID' | 'LIST'>('GRID');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'ARCHIVED'>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'MCQ' | 'CODING' | 'UNCLASSIFIED'>('ALL');
 
@@ -128,7 +136,6 @@ export function AdminQuestionPoolsView({
   // Add Questions from Bank Picker Modal
   const [showAddQuestionsModal, setShowAddQuestionsModal] = useState(false);
   const [bankQuestions, setBankQuestions] = useState<AdminQuestion[]>([]);
-  const [sections, setSections] = useState<AdminSection[]>([]);
   const [bankLoading, setBankLoading] = useState(false);
   const [bankSearch, setBankSearch] = useState('');
   const [bankSectionFilter, setBankSectionFilter] = useState('');
@@ -142,33 +149,44 @@ export function AdminQuestionPoolsView({
     setTimeout(() => setToastMsg((prev) => (prev === msg ? '' : prev)), 4000);
   };
 
-  const loadPools = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError('');
-      const params: {
-        q?: string;
-        is_active?: boolean;
-        question_type?: PoolQuestionType | 'UNCLASSIFIED';
-      } = {};
-      if (search.trim()) params.q = search.trim();
-      if (statusFilter === 'ACTIVE') params.is_active = true;
-      if (statusFilter === 'ARCHIVED') params.is_active = false;
-      if (typeFilter !== 'ALL') params.question_type = typeFilter;
+  const poolQueryParams = useMemo(() => {
+    const params: {
+      q?: string;
+      is_active?: boolean;
+      question_type?: PoolQuestionType | 'UNCLASSIFIED';
+    } = {};
+    if (debouncedSearch) params.q = debouncedSearch;
+    if (statusFilter === 'ACTIVE') params.is_active = true;
+    if (statusFilter === 'ARCHIVED') params.is_active = false;
+    if (typeFilter !== 'ALL') params.question_type = typeFilter;
+    return params;
+  }, [debouncedSearch, statusFilter, typeFilter]);
 
-      const data = await getAdminQuestionPools(params);
-      setPools(data);
-    } catch (err: unknown) {
-      setError(formatApiError(err, 'Failed to load question pools.'));
-    } finally {
-      setLoading(false);
-    }
-  }, [search, statusFilter, typeFilter]);
+  const {
+    data: pools = [],
+    isLoading: loading,
+    error: poolsQueryError,
+    refetch: refetchPools,
+  } = useQuery<AdminQuestionPool[]>({
+    queryKey: adminKeys.questionPoolsList(poolQueryParams),
+    queryFn: () => getAdminQuestionPools(poolQueryParams),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
 
-  useEffect(() => {
-    loadPools();
-    getAdminSections().then(setSections).catch(() => {});
-  }, [loadPools]);
+  const { data: sections = [] } = useQuery<AdminSection[]>({
+    queryKey: adminKeys.sections,
+    queryFn: () => getAdminSections(),
+    staleTime: 120_000,
+  });
+
+  const error =
+    mutationError || (poolsQueryError ? formatApiError(poolsQueryError, 'Failed to load question pools.') : '');
+
+  const loadPools = async () => {
+    setError('');
+    await refetchPools();
+  };
 
   const generatePoolCode = (name: string) =>
     name
@@ -225,18 +243,20 @@ export function AdminQuestionPoolsView({
 
       if (editingPool) {
         const updated = await updateAdminQuestionPool(editingPool.id, formData);
+        patchPoolInCaches(updated);
         if (managingPool && managingPool.id === updated.id) {
           const detail = await getAdminQuestionPoolDetail(updated.id);
+          patchPoolInCaches(detail);
           setManagingPool(detail);
         }
         showToast(`Pool "${updated.name}" updated.`);
       } else {
         const created = await createAdminQuestionPool(formData);
+        prependPoolInCaches(created);
         showToast(`Created ${created.question_type} pool "${created.name}".`);
       }
 
       setShowFormModal(false);
-      await loadPools();
     } catch (err: unknown) {
       setFormError(formatApiError(err, 'Failed to save question pool.'));
     } finally {
@@ -258,7 +278,7 @@ export function AdminQuestionPoolsView({
       setDrawerNotice(null);
       const res = await reconcileAdminQuestionPool(pool.id, targetType, true);
       setManagingPool(res.pool);
-      await loadPools();
+      patchPoolInCaches(res.pool);
       setDrawerNotice({
         type: 'success',
         text:
@@ -279,8 +299,11 @@ export function AdminQuestionPoolsView({
       return;
     }
     try {
-      await updateAdminQuestionPool(pool.id, { is_active: !pool.is_active });
-      await loadPools();
+      const updated = await updateAdminQuestionPool(pool.id, { is_active: !pool.is_active });
+      patchPoolInCaches(updated);
+      if (managingPool?.id === pool.id) {
+        setManagingPool((prev) => (prev ? { ...prev, is_active: updated.is_active } : prev));
+      }
       showToast(`Pool "${pool.name}" ${action}d.`);
     } catch (err: unknown) {
       setError(formatApiError(err, `Failed to ${action} pool.`));
@@ -298,7 +321,7 @@ export function AdminQuestionPoolsView({
     try {
       await deleteAdminQuestionPool(pool.id);
       if (managingPool?.id === pool.id) setManagingPool(null);
-      await loadPools();
+      removePoolFromCaches(pool.id);
       showToast(`Deleted pool "${pool.name}".`);
     } catch (err: unknown) {
       setError(formatApiError(err, 'Failed to delete question pool.'));
@@ -306,14 +329,27 @@ export function AdminQuestionPoolsView({
   };
 
   const handleOpenManageQuestions = async (pool: AdminQuestionPool) => {
-    setManagingPool(pool);
+    const cached = queryClient.getQueryData<AdminQuestionPool>(
+      adminKeys.questionPoolDetail(pool.id)
+    );
+    if (cached && Array.isArray(cached.items)) {
+      setManagingPool(cached);
+    } else {
+      setManagingPool(pool);
+    }
     setDrawerNotice(null);
     setDrawerSearch('');
     setDrawerSectionFilter('');
     setDrawerDifficultyFilter('');
     try {
-      setPoolDetailLoading(true);
-      const detail = await getAdminQuestionPoolDetail(pool.id);
+      if (!cached || !Array.isArray(cached.items)) {
+        setPoolDetailLoading(true);
+      }
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.questionPoolDetail(pool.id),
+        queryFn: () => getAdminQuestionPoolDetail(pool.id),
+        staleTime: 45_000,
+      });
       setManagingPool(detail);
     } catch {
       // keep summary
@@ -327,7 +363,7 @@ export function AdminQuestionPoolsView({
     try {
       const updated = await removeAdminQuestionFromPool(managingPool.id, questionId);
       setManagingPool(updated);
-      await loadPools();
+      patchPoolInCaches(updated);
       setDrawerNotice({ type: 'success', text: `Removed question #${questionId} from pool (preserved in Question Bank).` });
     } catch (err: unknown) {
       setDrawerNotice({ type: 'error', text: formatApiError(err, 'Failed to remove question from pool.') });
@@ -463,10 +499,13 @@ export function AdminQuestionPoolsView({
         add_to_global_bank: Boolean(res.add_to_global_bank),
       });
       setPoolCsvStep('RESULT');
-      await loadPools();
+      const detail = await getAdminQuestionPoolDetail(targetCsvPoolId);
+      patchPoolInCaches(detail);
       if (managingPool && managingPool.id === targetCsvPoolId) {
-        const detail = await getAdminQuestionPoolDetail(targetCsvPoolId);
         setManagingPool(detail);
+      }
+      if (res.add_to_global_bank) {
+        queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
       }
     } catch (err: unknown) {
       setPoolCsvError(formatApiError(err, 'Failed to import CSV into pool.'));
@@ -495,8 +534,9 @@ export function AdminQuestionPoolsView({
       if (managingPool) {
         const detail = await getAdminQuestionPoolDetail(managingPool.id);
         setManagingPool(detail);
+        patchPoolInCaches(detail);
       }
-      await loadPools();
+      queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
     } catch (err: unknown) {
       setDrawerNotice({ type: 'error', text: formatApiError(err, 'Failed to update archive status.') });
     }
@@ -521,7 +561,8 @@ export function AdminQuestionPoolsView({
       setEditingQuestionInPool(null);
       const detail = await getAdminQuestionPoolDetail(managingPool.id);
       setManagingPool(detail);
-      await loadPools();
+      patchPoolInCaches(detail);
+      queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
       setDrawerNotice({
         type: 'success',
         text: editingQuestionInPool ? 'Question updated.' : 'Question created and added to pool.',
@@ -536,6 +577,7 @@ export function AdminQuestionPoolsView({
       setSavingStandaloneQuestion(true);
       await createAdminQuestion(data);
       setStandaloneQuestionModal(null);
+      queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
       showToast('New question saved to Global Question Bank.');
     } finally {
       setSavingStandaloneQuestion(false);
@@ -550,7 +592,11 @@ export function AdminQuestionPoolsView({
     setShowIncompatibleBank(false);
     try {
       setBankLoading(true);
-      const data = await getAdminQuestions({ is_active: 'true' });
+      const data = await queryClient.fetchQuery({
+        queryKey: adminKeys.questionsList({ is_active: 'true' }),
+        queryFn: () => getAdminQuestions({ is_active: 'true' }),
+        staleTime: 45_000,
+      });
       const existingQIds = new Set((managingPool.items || []).map((it) => it.question));
       setBankQuestions(data.filter((q) => !existingQIds.has(q.id)));
     } catch (err: unknown) {
@@ -571,9 +617,9 @@ export function AdminQuestionPoolsView({
         'add'
       );
       setManagingPool(updated);
+      patchPoolInCaches(updated);
       setShowAddQuestionsModal(false);
       setSelectedBankQuestionIds([]);
-      await loadPools();
       setDrawerNotice({ type: 'success', text: `Added ${selectedBankQuestionIds.length} question(s) to pool.` });
     } catch (err: unknown) {
       setBankModalError(formatApiError(err, 'Failed to add questions to pool.'));
@@ -2341,11 +2387,12 @@ export function AdminQuestionPoolsView({
           pools={pools}
           onClose={() => setCodingImportPool(null)}
           onSuccess={async () => {
-            await loadPools();
+            const detail = await getAdminQuestionPoolDetail(codingImportPool.id);
+            patchPoolInCaches(detail);
             if (managingPool && managingPool.id === codingImportPool.id) {
-              const detail = await getAdminQuestionPoolDetail(codingImportPool.id);
               setManagingPool(detail);
             }
+            queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
           }}
         />
       )}

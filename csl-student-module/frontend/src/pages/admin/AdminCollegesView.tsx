@@ -1,4 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { queryClient } from '../../main';
+import {
+  adminKeys,
+  patchCollegeInCaches,
+  prependCollegeInCaches,
+  removeCollegesFromCaches,
+  useDebouncedValue,
+} from '../../api/adminQueries';
 import { formatApiError } from '../../utils/errorFormatter';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
@@ -21,11 +30,34 @@ import {
 
 export function AdminCollegesView() {
   const { tokens } = useAdminTheme();
-  const [colleges, setColleges] = useState<AdminCollege[]>([]);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [statusFilter, setStatusFilter] = useState<'all' | 'true' | 'false'>('all');
   const districtFilter = '';
+
+  const {
+    data: colleges = [],
+    isLoading: loading,
+    refetch: refetchColleges,
+  } = useQuery<AdminCollege[]>({
+    queryKey: adminKeys.collegesList({
+      search: debouncedSearch,
+      district: districtFilter,
+      is_active: statusFilter,
+    }),
+    queryFn: () =>
+      getAdminColleges({
+        search: debouncedSearch || undefined,
+        district: districtFilter || undefined,
+        is_active: statusFilter === 'all' ? undefined : statusFilter,
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+
+  const fetchColleges = useCallback(() => {
+    void refetchColleges();
+  }, [refetchColleges]);
   const [expandedCollegeId, setExpandedCollegeId] = useState<number | null>(null);
   const [showDirectoryImportModal, setShowDirectoryImportModal] = useState(false);
   const [directoryFile, setDirectoryFile] = useState<File | null>(null);
@@ -174,7 +206,7 @@ export function AdminCollegesView() {
     setEditError('');
     try {
       const updated = await updateAdminCollege(editingCollege.id, editForm);
-      setColleges((prev) => prev.map((c) => (c.id === editingCollege.id ? { ...c, ...updated } : c)));
+      patchCollegeInCaches(updated);
       setShowEditModal(false);
       setEditingCollege(null);
     } catch (err: any) {
@@ -216,32 +248,10 @@ export function AdminCollegesView() {
     }
   };
 
-  const fetchColleges = async () => {
-    setLoading(true);
-    try {
-      const data = await getAdminColleges({
-        search: search.trim() || undefined,
-        district: districtFilter || undefined,
-        is_active: statusFilter === 'all' ? undefined : statusFilter,
-      });
-      setColleges(data);
-    } catch (err: unknown) {
-      console.error('Failed to fetch colleges:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchColleges();
-  }, [search, statusFilter, districtFilter]);
-
   const handleToggleStatus = async (college: AdminCollege) => {
     try {
       const res = await toggleAdminCollegeStatus(college.id);
-      setColleges((prev) =>
-        prev.map((c) => (c.id === college.id ? { ...c, is_active: res.is_active } : c))
-      );
+      patchCollegeInCaches({ id: college.id, is_active: res.is_active } as AdminCollege);
     } catch (err: any) {
       const msg = formatApiError(err, 'Failed to toggle status.');
       alert(`Error toggling status: ${msg}`);
@@ -257,7 +267,7 @@ export function AdminCollegesView() {
 
     try {
       await deleteAdminCollege(college.id);
-      setColleges((prev) => prev.filter((c) => c.id !== college.id));
+      removeCollegesFromCaches([college.id]);
       setSelectedCollegeIds((prev) => prev.filter((id) => id !== college.id));
       if (selectedCollege?.id === college.id) {
         setShowDetailModal(false);
@@ -295,7 +305,7 @@ export function AdminCollegesView() {
       const res = await bulkDeleteAdminColleges(selectedCollegeIds);
       alert(res.message);
       setSelectedCollegeIds([]);
-      fetchColleges();
+      void queryClient.invalidateQueries({ queryKey: adminKeys.collegesRoot });
     } catch (err: any) {
       alert(formatApiError(err, 'Failed to perform bulk deletion of institutions.'));
     } finally {
@@ -305,10 +315,19 @@ export function AdminCollegesView() {
 
   const handleOpenDetail = async (college: AdminCollege) => {
     setSelectedCollege(college);
+    const cached = queryClient.getQueryData<AdminCollegeDetail>(adminKeys.collegeDetail(college.id));
+    if (cached) {
+      setCollegeDetail(cached);
+    } else {
+      setLoadingDetail(true);
+    }
     setShowDetailModal(true);
-    setLoadingDetail(true);
     try {
-      const detail = await getAdminCollegeDetail(college.id);
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.collegeDetail(college.id),
+        queryFn: () => getAdminCollegeDetail(college.id),
+        staleTime: 45_000,
+      });
       setCollegeDetail(detail);
     } catch (err) {
       console.error('Failed to fetch college detail:', err);
@@ -339,10 +358,11 @@ export function AdminCollegesView() {
     }
     setCreateSubmitting(true);
     try {
-      await createAdminCollege({
+      const createdCollege = await createAdminCollege({
         ...createForm,
         code: createForm.code.trim().toUpperCase(),
       });
+      prependCollegeInCaches(createdCollege);
       setShowCreateModal(false);
       setCreateForm({
         name: '',
@@ -358,7 +378,6 @@ export function AdminCollegesView() {
         contact_email: '',
         contact_phone: '',
       });
-      fetchColleges();
     } catch (err: any) {
       setCreateError(formatApiError(err, 'Failed to create college.'));
     } finally {

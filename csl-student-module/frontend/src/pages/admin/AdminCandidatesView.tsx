@@ -1,5 +1,11 @@
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  adminKeys,
+  patchCandidateInCaches,
+  removeCandidatesFromCaches,
+  useDebouncedValue,
+} from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
 import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState } from '../../components/ui';
@@ -26,26 +32,27 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
   const { tokens } = useAdminTheme();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
-  const [submittedSearch, setSubmittedSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [selectedCollegeId, setSelectedCollegeId] = useState<string>('');
   const [selectedCandidate, setSelectedCandidate] = useState<any | null>(null);
   const [exportingCSV, setExportingCSV] = useState(false);
   const [exportingXLSX, setExportingXLSX] = useState(false);
 
   const { data: colleges = [] } = useQuery<AdminCollege[]>({
-    queryKey: ['admin', 'colleges'],
+    queryKey: adminKeys.collegesList(),
     queryFn: () => getAdminColleges(),
     staleTime: 60_000,
   });
 
   const { data: candidates = [], isLoading: loading, refetch } = useQuery<AdminCandidate[]>({
-    queryKey: ['admin', 'candidates', submittedSearch, selectedCollegeId],
+    queryKey: adminKeys.candidatesList(debouncedSearch, selectedCollegeId),
     queryFn: () =>
       getAdminCandidates({
-        search: submittedSearch.trim() || undefined,
+        search: debouncedSearch || undefined,
         college_id: selectedCollegeId || undefined,
       }),
-    staleTime: 25_000,
+    placeholderData: keepPreviousData,
+    staleTime: 45_000,
   });
 
   const handleExportXLSX = async () => {
@@ -140,7 +147,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       setShowGrantRecoveryModal(false);
       setRecoveryReason('');
       if (selectedCandidate) {
-        handleSelectCandidate(selectedCandidate.id);
+        handleSelectCandidate(selectedCandidate.id, true);
       }
     } catch (err: any) {
       alert(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to grant recovery.');
@@ -166,8 +173,8 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       alert(res.message);
       setShowReassignModal(false);
       setReassignReason('');
-      handleSelectCandidate(selectedCandidate.id);
-      loadCandidates();
+      handleSelectCandidate(selectedCandidate.id, true);
+      queryClient.invalidateQueries({ queryKey: adminKeys.candidatesRoot });
     } catch (err: any) {
       alert(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to authorize reassignment.');
     } finally {
@@ -176,27 +183,32 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
   };
 
   const loadCandidates = async () => {
-    const trimmed = search.trim();
-    if (trimmed !== submittedSearch) {
-      setSubmittedSearch(trimmed);
-    } else {
-      await refetch();
-    }
-    await queryClient.invalidateQueries({ queryKey: ['admin', 'candidates'] });
+    await refetch();
   };
 
   const handleToggleCandidate = async (candId: string) => {
     try {
-      await toggleAdminCandidateStatus(candId);
-      await queryClient.invalidateQueries({ queryKey: ['admin', 'candidates'] });
+      const res = await toggleAdminCandidateStatus(candId);
+      patchCandidateInCaches(candId, { is_active: res.is_active });
+      if (selectedCandidate && selectedCandidate.id === candId) {
+        setSelectedCandidate((prev: any) => (prev ? { ...prev, is_active: res.is_active } : prev));
+      }
     } catch {
       alert('Failed to toggle candidate status.');
     }
   };
 
-  const handleSelectCandidate = async (candidateId: string) => {
+  const handleSelectCandidate = async (candidateId: string, force = false) => {
     try {
-      const detail = await getAdminCandidateDetail(candidateId);
+      const cached = queryClient.getQueryData(adminKeys.candidateDetail(candidateId));
+      if (cached && !force) {
+        setSelectedCandidate(cached);
+      }
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.candidateDetail(candidateId),
+        queryFn: () => getAdminCandidateDetail(candidateId),
+        staleTime: force ? 0 : 45_000,
+      });
       setSelectedCandidate(detail);
     } catch {
       alert('Failed to load candidate details.');
@@ -233,7 +245,13 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       if (selectedCandidate?.id === cand.id) {
         setSelectedCandidate(null);
       }
-      loadCandidates();
+      if (res.action === 'DELETED') {
+        removeCandidatesFromCaches([cand.id]);
+        queryClient.removeQueries({ queryKey: adminKeys.candidateDetail(cand.id) });
+      } else {
+        queryClient.invalidateQueries({ queryKey: adminKeys.candidatesRoot });
+        queryClient.invalidateQueries({ queryKey: adminKeys.candidateDetail(cand.id) });
+      }
     } catch (err: any) {
       alert(err.response?.data?.detail || err.message || 'Failed to delete candidate.');
     } finally {
@@ -249,10 +267,18 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
 
     try {
       setDeleting(true);
-      const res = await bulkDeleteAdminCandidates(selectedIds);
+      const idsToProcess = [...selectedIds];
+      const res = await bulkDeleteAdminCandidates(idsToProcess);
       alert(res.message);
       setSelectedIds([]);
-      loadCandidates();
+      if (res.anonymized_count === 0) {
+        removeCandidatesFromCaches(idsToProcess);
+      } else {
+        queryClient.invalidateQueries({ queryKey: adminKeys.candidatesRoot });
+      }
+      idsToProcess.forEach((id) => {
+        queryClient.removeQueries({ queryKey: adminKeys.candidateDetail(id) });
+      });
     } catch (err: any) {
       alert(err.response?.data?.detail || err.message || 'Failed to perform bulk candidate deletion.');
     } finally {

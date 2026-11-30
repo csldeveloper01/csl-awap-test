@@ -1,4 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  adminKeys,
+  patchQuestionInCaches,
+  prependQuestionInCaches,
+  prependSectionInCache,
+  removeQuestionsFromCaches,
+  useDebouncedValue,
+} from '../../api/adminQueries';
 import {
   getAdminQuestions,
   getAdminQuestion,
@@ -124,14 +133,10 @@ function getSectionBadgeStyle(sectionDisplay: string, sectionType?: string): {
 
 export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewProps) {
   const { tokens } = useAdminTheme();
-  const [questions, setQuestions] = useState<AdminQuestion[]>([]);
-  const [assessments, setAssessments] = useState<AdminAssessment[]>([]);
-  const [sections, setSections] = useState<AdminSection[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
 
   // Sub-navigation: Question Bank vs Reusable Question Pools (Phase 2.1 Default: POOLS directory)
   const [activeSubTab, setActiveSubTab] = useState<'BANK' | 'POOLS' | 'UNASSIGNED'>('POOLS');
-  const [questionPools, setQuestionPools] = useState<AdminQuestionPool[]>([]);
 
   // Phase 2.1 Question Bank modals state
   const [previewQuestion, setPreviewQuestion] = useState<AdminQuestion | null>(null);
@@ -164,6 +169,7 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
   const [activeFilter, setActiveFilter] = useState('');
   const [assessmentFilter, setAssessmentFilter] = useState(initialAssessmentId || '');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
 
   // Bulk Selection State
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -210,71 +216,86 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 15;
 
+  const isBankOrUnassigned = activeSubTab !== 'POOLS';
+
+  const { data: sections = [] } = useQuery<AdminSection[]>({
+    queryKey: adminKeys.sections,
+    queryFn: () => getAdminSections(),
+    staleTime: 120_000,
+    enabled: isBankOrUnassigned || showImportModal || showCreateSectionModal,
+  });
+
+  const { data: assessments = [] } = useQuery<AdminAssessment[]>({
+    queryKey: adminKeys.assessmentsList(),
+    queryFn: () => getAdminAssessments(),
+    staleTime: 60_000,
+    enabled: isBankOrUnassigned || Boolean(initialAssessmentId) || showPoolAssignModal || showImportModal,
+  });
+
+  const { data: questionPools = [] } = useQuery<AdminQuestionPool[]>({
+    queryKey: adminKeys.questionPoolsList(),
+    queryFn: () => getAdminQuestionPools(),
+    staleTime: 60_000,
+    enabled: showPoolAssignModal || showCodingJsonModal || isBankOrUnassigned,
+  });
+
+  const questionQueryFilters = useMemo(
+    () => ({
+      section_type: sectionFilter || undefined,
+      difficulty: difficultyFilter || undefined,
+      is_active: activeFilter || undefined,
+      search: debouncedSearch || undefined,
+      assessment_id: assessmentFilter || undefined,
+      unassigned: activeSubTab === 'UNASSIGNED' ? true : undefined,
+    }),
+    [sectionFilter, difficultyFilter, activeFilter, debouncedSearch, assessmentFilter, activeSubTab]
+  );
+
+  const {
+    data: rawQuestions = [],
+    isLoading: loading,
+    refetch: refetchQuestions,
+  } = useQuery<AdminQuestion[]>({
+    queryKey: adminKeys.questionsList(questionQueryFilters),
+    queryFn: () => getAdminQuestions(questionQueryFilters),
+    enabled: isBankOrUnassigned,
+    placeholderData: keepPreviousData,
+    staleTime: 45_000,
+  });
+
+  const questions = useMemo(() => {
+    if (!sectionFilter) return rawQuestions;
+    const filterUpper = sectionFilter.trim().toUpperCase();
+    const matchedSec = sections.find((s) => s.code.toUpperCase() === filterUpper);
+    const targetSecName = matchedSec?.name.trim().toUpperCase();
+    return rawQuestions.filter((q) => {
+      const qType = (q.section_type || '').trim().toUpperCase();
+      const qName = (q.section_name || '').trim().toUpperCase();
+      return (
+        qType === filterUpper ||
+        qName === filterUpper ||
+        Boolean(targetSecName && qName === targetSecName)
+      );
+    });
+  }, [rawQuestions, sectionFilter, sections]);
+
   const loadQuestions = async () => {
-    try {
-      setLoading(true);
-      const data = await getAdminQuestions({
-        section_type: sectionFilter || undefined,
-        difficulty: difficultyFilter || undefined,
-        is_active: activeFilter || undefined,
-        search: search || undefined,
-        assessment_id: assessmentFilter || undefined,
-        unassigned: activeSubTab === 'UNASSIGNED' ? true : undefined,
-      });
-
-      // Ensure frontend filter matches custom sections accurately
-      const filteredData = sectionFilter
-        ? data.filter((q) => {
-            const filterUpper = sectionFilter.trim().toUpperCase();
-            const qType = (q.section_type || '').trim().toUpperCase();
-            const qName = (q.section_name || '').trim().toUpperCase();
-            const matchedSec = sections.find((s) => s.code.toUpperCase() === filterUpper);
-            const targetSecName = matchedSec?.name.trim().toUpperCase();
-            return (
-              qType === filterUpper ||
-              qName === filterUpper ||
-              (targetSecName && qName === targetSecName)
-            );
-          })
-        : data;
-
-      setQuestions(filteredData);
-      setCurrentPage(1);
-    } catch {
-      alert('Failed to load question bank.');
-    } finally {
-      setLoading(false);
-    }
+    await refetchQuestions();
   };
 
   useEffect(() => {
-    getAdminAssessments().then((list) => {
-      setAssessments(list);
-      if (initialAssessmentId) {
-        const match = list.find((a) => a.id === initialAssessmentId);
-        if (match) {
-          setSelectedAssessment(match);
-          setAssessmentFilter(match.id);
-          setImportAssessmentId(match.id);
-        }
-      }
-    }).catch(() => {});
-    loadSections();
-    getAdminQuestionPools().then(setQuestionPools).catch(() => {});
-  }, [initialAssessmentId]);
-
-  const loadSections = async () => {
-    try {
-      const data = await getAdminSections();
-      setSections(data);
-    } catch {
-      // ignore
+    if (!initialAssessmentId || assessments.length === 0) return;
+    const match = assessments.find((a) => a.id === initialAssessmentId);
+    if (match) {
+      setSelectedAssessment(match);
+      setAssessmentFilter(match.id);
+      setImportAssessmentId(match.id);
     }
-  };
+  }, [initialAssessmentId, assessments]);
 
   useEffect(() => {
-    loadQuestions();
-  }, [activeSubTab, sectionFilter, difficultyFilter, activeFilter, assessmentFilter]);
+    setCurrentPage(1);
+  }, [activeSubTab, sectionFilter, difficultyFilter, activeFilter, assessmentFilter, debouncedSearch]);
 
   const handleOpenCreateSection = () => {
     setCreateSectionForm({ name: '', code: '', description: '' });
@@ -291,14 +312,14 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
     setCreatingSection(true);
     setCreateSectionError('');
     try {
-      await createAdminSection({
+      const created = await createAdminSection({
         name: createSectionForm.name.trim(),
         code: createSectionForm.code.trim().toUpperCase(),
         description: createSectionForm.description.trim(),
         is_active: true,
       });
+      prependSectionInCache(created);
       setShowCreateSectionModal(false);
-      loadSections();
     } catch (err: any) {
       setCreateSectionError(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to create reusable section.');
     } finally {
@@ -312,7 +333,6 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
     setSelectedPoolIds([]);
     setPoolAssignError('');
     setShowPoolAssignModal(true);
-    getAdminQuestionPools().then(setQuestionPools).catch(() => {});
   };
 
   const handlePoolAssignSubmit = async (e: React.FormEvent) => {
@@ -331,7 +351,10 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
         });
         alert(`Successfully added ${targetQuestionIdsForPool.length} question(s) to ${selectedPoolIds.length} question pool(s).`);
         setShowPoolAssignModal(false);
-        getAdminQuestionPools().then(setQuestionPools).catch(() => {});
+        queryClient.invalidateQueries({ queryKey: adminKeys.questionPoolsRoot });
+        for (const pId of selectedPoolIds) {
+          queryClient.invalidateQueries({ queryKey: adminKeys.questionPoolDetail(pId) });
+        }
       } catch (err: any) {
         setPoolAssignError(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to add questions to question pools.');
       } finally {
@@ -353,7 +376,11 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
         }
         alert(`Successfully assigned ${targetQuestionIdsForPool.length} question(s) to ${selectedAssessmentIdsForPool.length} assessment pool(s).`);
         setShowPoolAssignModal(false);
-        loadQuestions();
+        queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
+        queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
+        for (const assId of selectedAssessmentIdsForPool) {
+          queryClient.invalidateQueries({ queryKey: adminKeys.assessmentDetail(assId) });
+        }
       } catch (err: any) {
         setPoolAssignError(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to assign questions to assessment pools.');
       } finally {
@@ -405,9 +432,7 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
   const handleToggleActive = async (id: number) => {
     try {
       const res = await toggleAdminQuestion(id);
-      setQuestions((prev) =>
-        prev.map((q) => (q.id === id ? { ...q, is_active: res.is_active } : q))
-      );
+      patchQuestionInCaches(id, { is_active: res.is_active });
     } catch {
       alert('Failed to toggle question status.');
     }
@@ -422,10 +447,17 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
 
     try {
       setBulkUpdating(true);
+      const idsToUpdate = new Set(selectedIds);
       const res = await bulkUpdateAdminQuestions(selectedIds, { is_active: newStatus });
       alert(res.message);
       setSelectedIds([]);
-      loadQuestions();
+      queryClient.setQueriesData<AdminQuestion[]>(
+        { queryKey: adminKeys.questionsRoot },
+        (prev) =>
+          Array.isArray(prev)
+            ? prev.map((q) => (idsToUpdate.has(q.id) ? { ...q, is_active: newStatus } : q))
+            : prev
+      );
     } catch {
       alert('Failed to apply bulk status update.');
     } finally {
@@ -443,9 +475,7 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
     try {
       const res = await archiveAdminQuestion(q.id, targetState);
       alert(res.message);
-      setQuestions((prev) =>
-        prev.map((item) => (item.id === q.id ? { ...item, is_archived: res.is_archived } : item))
-      );
+      patchQuestionInCaches(q.id, { is_archived: res.is_archived });
     } catch (err: any) {
       alert(err?.response?.data?.detail || err?.response?.data?.error || 'Failed to update archive status.');
     }
@@ -470,7 +500,7 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
         assessment_id: assessmentFilter || undefined,
       });
       alert(res.message || 'Question processed successfully.');
-      loadQuestions();
+      removeQuestionsFromCaches([q.id]);
     } catch (err: unknown) {
       const axErr = err as { response?: { data?: { error?: string; detail?: string } } };
       alert(axErr?.response?.data?.error || axErr?.response?.data?.detail || 'Failed to delete question.');
@@ -484,10 +514,15 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
 
     setBulkUpdating(true);
     try {
-      const res = await bulkDeleteAdminQuestions(selectedIds, assessmentFilter || undefined);
+      const idsToProcess = [...selectedIds];
+      const res = await bulkDeleteAdminQuestions(idsToProcess, assessmentFilter || undefined);
       alert(res.message || `Processed ${res.deleted_count} deleted and ${res.archived_count} archived.`);
       setSelectedIds([]);
-      loadQuestions();
+      if (res.archived_count === 0) {
+        removeQuestionsFromCaches(idsToProcess);
+      } else {
+        queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
+      }
     } catch (err: unknown) {
       const axErr = err as { response?: { data?: { error?: string; detail?: string } } };
       alert(axErr?.response?.data?.error || axErr?.response?.data?.detail || 'Failed to delete selected questions.');
@@ -543,7 +578,7 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
       alert(res.message);
       setShowBulkModal(false);
       setSelectedIds([]);
-      loadQuestions();
+      queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
     } catch (err: unknown) {
       if (typeof err === 'object' && err !== null && 'response' in err) {
         const axErr = err as { response?: { data?: Record<string, string[]> } };
@@ -595,23 +630,20 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
     try {
       setSavingQuestion(true);
       if (editingQuestion) {
-        await updateAdminQuestion(editingQuestion.id, formData);
+        const updated = await updateAdminQuestion(editingQuestion.id, formData);
+        patchQuestionInCaches(updated);
       } else {
-        await createAdminQuestion(formData);
+        const created = await createAdminQuestion(formData);
+        prependQuestionInCaches(created);
       }
 
       alert(editingQuestion ? 'Question updated successfully.' : 'New question created successfully.');
       setShowMcqEditorModal(false);
       setShowCodingEditorModal(false);
       setEditingQuestion(null);
-      await loadQuestions();
-      const freshAssessments = await getAdminAssessments();
-      setAssessments(freshAssessments);
-      if (selectedAssessment) {
-        const updated = freshAssessments.find((a) => a.id === selectedAssessment.id);
-        if (updated) {
-          setSelectedAssessment(updated);
-        }
+      if (formData.assessment_id) {
+        queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
+        queryClient.invalidateQueries({ queryKey: adminKeys.assessmentDetail(formData.assessment_id) });
       }
     } finally {
       setSavingQuestion(false);
@@ -675,9 +707,11 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
       });
       setImportStep('RESULT');
       if (res.success_count > 0) {
-        loadQuestions();
-        const freshAssessments = await getAdminAssessments();
-        setAssessments(freshAssessments);
+        queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
+        if (importAssessmentId) {
+          queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
+          queryClient.invalidateQueries({ queryKey: adminKeys.assessmentDetail(importAssessmentId) });
+        }
       }
     } catch (err: any) {
       alert(err?.response?.data?.error || err?.response?.data?.detail || 'Import execution failed.');
@@ -1116,7 +1150,6 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
               setActiveFilter('');
               setAssessmentFilter('');
               setSearch('');
-              loadQuestions();
             }}
             className="csl-btn-secondary"
             style={{ padding: '8px 12px', fontSize: '12px' }}
@@ -2472,7 +2505,8 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
           pools={questionPools}
           onClose={() => setShowCodingJsonModal(false)}
           onSuccess={() => {
-            loadQuestions();
+            queryClient.invalidateQueries({ queryKey: adminKeys.questionsRoot });
+            queryClient.invalidateQueries({ queryKey: adminKeys.questionPoolsRoot });
           }}
         />
       )}

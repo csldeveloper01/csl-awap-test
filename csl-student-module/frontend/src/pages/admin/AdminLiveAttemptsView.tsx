@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminKeys, useDebouncedValue } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
 import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, ProgressBar } from '../../components/ui';
@@ -14,26 +16,31 @@ interface AdminLiveAttemptsViewProps {
 
 export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsViewProps) {
   const { tokens } = useAdminTheme();
-  const [attempts, setAttempts] = useState<AdminLiveAttempt[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [stateFilter, setStateFilter] = useState('');
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
 
-  const loadAttempts = useCallback(async () => {
-    try {
-      const data = await getAdminLiveAttempts({
+  const { data: attempts = [], isLoading: loading, refetch } = useQuery<AdminLiveAttempt[]>({
+    queryKey: adminKeys.liveAttemptsList({
+      state: stateFilter || undefined,
+      search: debouncedSearch || undefined,
+    }),
+    queryFn: () =>
+      getAdminLiveAttempts({
         state: stateFilter || undefined,
-        search: search || undefined,
-      });
-      setAttempts(data);
-    } catch {
-      console.error('Failed to load attempts.');
-    } finally {
-      setLoading(false);
-    }
-  }, [stateFilter, search]);
+        search: debouncedSearch || undefined,
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 8_000,
+    refetchInterval: autoRefresh ? 10_000 : false,
+  });
+
+  const loadAttempts = async () => {
+    await refetch();
+  };
 
   const handleToggleSelectAllAttempts = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.checked) {
@@ -57,24 +64,15 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
 
     try {
       await deleteAdminAttempt(att.id);
-      setAttempts((prev) => prev.filter((item) => item.id !== att.id));
+      queryClient.setQueriesData<AdminLiveAttempt[]>(
+        { queryKey: adminKeys.liveAttemptsRoot },
+        (prev) => (Array.isArray(prev) ? prev.filter((item) => item.id !== att.id) : prev)
+      );
       setSelectedAttemptIds((prev) => prev.filter((id) => id !== att.id));
     } catch {
       alert('Failed to delete attempt.');
     }
   };
-
-  useEffect(() => {
-    loadAttempts();
-  }, [loadAttempts]);
-
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      loadAttempts();
-    }, 10000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, loadAttempts]);
 
   const formatSeconds = (secs: number) => {
     if (secs <= 0) return '00:00';

@@ -1,8 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { formatApiError } from '../../utils/errorFormatter';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { PageContainer, SectionHeader, StatusBadge } from '../../components/ui';
 import { queryClient } from '../../main';
+import {
+  adminKeys,
+  prependSectionInCache,
+  setConfigInCache,
+} from '../../api/adminQueries';
 import {
   getAdminConfig,
   updateAdminConfig,
@@ -28,14 +34,46 @@ export function AdminConfigView() {
   const { tokens, setAdvancedAnimations } = useAdminTheme();
   const [config, setConfig] = useState<AdminAssessmentConfig | null>(null);
   const [initialConfig, setInitialConfig] = useState<AdminAssessmentConfig | null>(null);
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  const {
+    data: cachedConfig,
+    isLoading: loading,
+    isError: configLoadError,
+  } = useQuery<AdminAssessmentConfig>({
+    queryKey: adminKeys.config,
+    queryFn: getAdminConfig,
+    staleTime: 120_000,
+  });
+
+  const {
+    data: sections = [],
+    isLoading: sectionsLoading,
+  } = useQuery<AdminSection[]>({
+    queryKey: adminKeys.sections,
+    queryFn: getAdminSections,
+    staleTime: 120_000,
+  });
+
+  useEffect(() => {
+    if (cachedConfig) {
+      setConfig((prev) => prev ?? cachedConfig);
+      setInitialConfig(cachedConfig);
+      if (typeof cachedConfig.enable_advanced_animations === 'boolean') {
+        setAdvancedAnimations(cachedConfig.enable_advanced_animations);
+      }
+    }
+  }, [cachedConfig, setAdvancedAnimations]);
+
+  useEffect(() => {
+    if (configLoadError) {
+      setError('Failed to fetch platform configuration.');
+    }
+  }, [configLoadError]);
+
   // Reusable Section Library State
-  const [sections, setSections] = useState<AdminSection[]>([]);
-  const [sectionsLoading, setSectionsLoading] = useState(false);
   const [selectedSectionIds, setSelectedSectionIds] = useState<number[]>([]);
   const [bulkDeletingSections, setBulkDeletingSections] = useState(false);
   const [sectionModalOpen, setSectionModalOpen] = useState(false);
@@ -53,14 +91,14 @@ export function AdminConfigView() {
   const [cacheStatusMessage, setCacheStatusMessage] = useState('');
 
   const handleClearCache = async () => {
-    if (!window.confirm('Are you sure you want to purge the platform cache?\n\nThis will invalidate in-memory cached statistics, college lists, and assessment summaries across all nodes.')) {
+    if (!window.confirm('Are you sure you want to purge the platform cache?\n\nThis will invalidate in-memory cached statistics across all nodes.')) {
       return;
     }
     setCacheClearing(true);
     setCacheStatusMessage('');
     try {
       const res = await clearAdminSystemCache();
-      queryClient.invalidateQueries();
+      await queryClient.invalidateQueries({ queryKey: adminKeys.stats });
       setCacheStatusMessage(`✓ Cache cleared successfully at ${new Date(res.timestamp).toLocaleTimeString()}`);
     } catch (err: any) {
       alert(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to clear cache.');
@@ -71,36 +109,13 @@ export function AdminConfigView() {
 
   const loadConfig = async () => {
     try {
-      setLoading(true);
-      const data = await getAdminConfig();
+      const data = await queryClient.fetchQuery({ queryKey: adminKeys.config, queryFn: getAdminConfig });
       setConfig(data);
       setInitialConfig(data);
-      if (typeof data.enable_advanced_animations === 'boolean') {
-        setAdvancedAnimations(data.enable_advanced_animations);
-      }
     } catch {
       setError('Failed to fetch platform configuration.');
-    } finally {
-      setLoading(false);
     }
   };
-
-  const loadSections = async () => {
-    try {
-      setSectionsLoading(true);
-      const data = await getAdminSections();
-      setSections(data);
-    } catch {
-      console.error('Failed to fetch reusable sections.');
-    } finally {
-      setSectionsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadConfig();
-    loadSections();
-  }, []);
 
   const isDirty = useMemo(() => {
     if (!config || !initialConfig) return false;
@@ -167,6 +182,7 @@ export function AdminConfigView() {
       const updated = await updateAdminConfig(config);
       setConfig(updated);
       setInitialConfig(updated);
+      setConfigInCache(updated);
       if (typeof updated.enable_advanced_animations === 'boolean') {
         setAdvancedAnimations(updated.enable_advanced_animations);
       }
@@ -214,24 +230,27 @@ export function AdminConfigView() {
     setSectionError('');
     try {
       if (editingSection) {
-        await updateAdminSection(editingSection.id, {
+        const updatedSec = await updateAdminSection(editingSection.id, {
           name: sectionForm.name.trim(),
           code: sectionForm.code.trim().toUpperCase(),
           description: sectionForm.description.trim(),
           is_active: sectionForm.is_active,
         });
+        queryClient.setQueryData<AdminSection[]>(adminKeys.sections, (prev) =>
+          Array.isArray(prev) ? prev.map((s) => (s.id === editingSection.id ? updatedSec : s)) : prev
+        );
         setSectionSuccess(`Section "${sectionForm.name}" updated successfully.`);
       } else {
-        await createAdminSection({
+        const createdSec = await createAdminSection({
           name: sectionForm.name.trim(),
           code: sectionForm.code.trim().toUpperCase(),
           description: sectionForm.description.trim(),
           is_active: sectionForm.is_active,
         });
+        prependSectionInCache(createdSec);
         setSectionSuccess(`New section "${sectionForm.name}" created and added to the reusable library.`);
       }
       setSectionModalOpen(false);
-      loadSections();
     } catch (err: any) {
       setSectionError(formatApiError(err, 'Failed to save section.'));
     } finally {
@@ -251,7 +270,9 @@ export function AdminConfigView() {
       const res = await deleteAdminSection(section.id);
       setSectionSuccess(res.message || `Section "${section.name}" deleted successfully.`);
       setSelectedSectionIds((prev) => prev.filter((id) => id !== section.id));
-      loadSections();
+      queryClient.setQueryData<AdminSection[]>(adminKeys.sections, (prev) =>
+        Array.isArray(prev) ? prev.filter((s) => s.id !== section.id) : prev
+      );
     } catch (err: any) {
       const detailMsg = formatApiError(err, 'Cannot delete section.');
       alert(`Deletion Denied: ${detailMsg}`);
@@ -285,8 +306,12 @@ export function AdminConfigView() {
     try {
       const res = await bulkDeleteAdminSections(selectedSectionIds);
       setSectionSuccess(res.message);
+      const deletedSet = new Set(selectedSectionIds);
       setSelectedSectionIds([]);
-      loadSections();
+      queryClient.setQueryData<AdminSection[]>(adminKeys.sections, (prev) =>
+        Array.isArray(prev) ? prev.filter((s) => !deletedSet.has(s.id)) : prev
+      );
+      void queryClient.invalidateQueries({ queryKey: adminKeys.sections });
     } catch (err: any) {
       const msg = formatApiError(err, 'Failed to bulk delete sections.');
       alert(`Deletion Denied: ${msg}`);

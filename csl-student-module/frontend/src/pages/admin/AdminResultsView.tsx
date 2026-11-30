@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
 import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, ProgressBar } from '../../components/ui';
@@ -25,7 +25,8 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
   const { data: results = [], isLoading: loading, refetch } = useQuery<AdminResult[]>({
     queryKey: ['admin', 'results', submittedSearch],
     queryFn: () => getAdminResults(submittedSearch ? { search: submittedSearch } : undefined),
-    staleTime: 25_000,
+    placeholderData: keepPreviousData,
+    staleTime: 45_000,
   });
 
   const handleExportResults = async (format: 'xlsx' | 'csv') => {
@@ -77,7 +78,10 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
     try {
       await deleteAdminAttempt(res.id);
       setSelectedAttemptIds((prev) => prev.filter((id) => id !== res.id));
-      await queryClient.invalidateQueries({ queryKey: ['admin', 'results'] });
+      queryClient.setQueriesData<AdminResult[]>(
+        { queryKey: ['admin', 'results'] },
+        (prev) => (Array.isArray(prev) ? prev.filter((item) => item.id !== res.id) : prev)
+      );
     } catch {
       alert('Failed to delete scorecard and attempt record.');
     }
@@ -92,10 +96,14 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
 
     try {
       setBulkDeleting(true);
+      const idsToRemove = new Set(selectedAttemptIds);
       const resp = await bulkDeleteAdminAttempts(selectedAttemptIds);
       alert(resp.message);
       setSelectedAttemptIds([]);
-      await queryClient.invalidateQueries({ queryKey: ['admin', 'results'] });
+      queryClient.setQueriesData<AdminResult[]>(
+        { queryKey: ['admin', 'results'] },
+        (prev) => (Array.isArray(prev) ? prev.filter((item) => !idsToRemove.has(item.id)) : prev)
+      );
     } catch {
       alert('Failed to bulk delete selected attempts.');
     } finally {

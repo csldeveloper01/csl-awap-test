@@ -1,6 +1,14 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { queryClient } from '../../main';
+import {
+  adminKeys,
+  patchDriveInCaches,
+  prependDriveInCaches,
+} from '../../api/adminQueries';
 import {
   getAdminAssessments,
+  getAdminColleges,
   type AdminDrive,
   type AdminDriveDetail,
   type AdminDriveRegistration,
@@ -55,45 +63,37 @@ export function AdminDrivesView({
   onNavigateToCreateAssessment,
 }: AdminDrivesViewProps) {
   const { tokens } = useAdminTheme();
-  const [internalAssessments, setInternalAssessments] = useState<AdminAssessment[]>(assessments);
-  const [internalColleges, setInternalColleges] = useState<AdminCollege[]>(colleges);
 
-  useEffect(() => {
-    if (assessments && assessments.length > 0) {
-      setInternalAssessments(assessments);
-    }
-  }, [assessments]);
+  const { data: queriedAssessments = [] } = useQuery<AdminAssessment[]>({
+    queryKey: adminKeys.assessmentsList(),
+    queryFn: () => getAdminAssessments(),
+    enabled: assessments.length === 0,
+    staleTime: 45_000,
+  });
 
-  useEffect(() => {
-    if (colleges && colleges.length > 0) {
-      setInternalColleges(colleges);
-    }
-  }, [colleges]);
-
-  const loadFallbackAssessments = async () => {
-    try {
-      const data = await getAdminAssessments();
-      setInternalAssessments(data);
-    } catch (err) {
-      console.error('Failed to load assessments in AdminDrivesView', err);
-    } finally {}
-  };
-
-  useEffect(() => {
-    if (!assessments || assessments.length === 0) {
-      loadFallbackAssessments();
-    }
-  }, []);
+  const { data: queriedColleges = [] } = useQuery<AdminCollege[]>({
+    queryKey: adminKeys.collegesList(),
+    queryFn: () => getAdminColleges(),
+    enabled: colleges.length === 0,
+    staleTime: 60_000,
+  });
 
   const effectiveAssessments = useMemo(() => {
-    return internalAssessments && internalAssessments.length > 0 ? internalAssessments : assessments;
-  }, [internalAssessments, assessments]);
+    return assessments.length > 0 ? assessments : queriedAssessments;
+  }, [assessments, queriedAssessments]);
 
   const effectiveColleges = useMemo(() => {
-    return internalColleges && internalColleges.length > 0 ? internalColleges : colleges;
-  }, [internalColleges, colleges]);
-  const [drives, setDrives] = useState<AdminDrive[]>([]);
-  const [loading, setLoading] = useState(true);
+    return colleges.length > 0 ? colleges : queriedColleges;
+  }, [colleges, queriedColleges]);
+
+  const {
+    data: drives = [],
+    isLoading: loading,
+  } = useQuery<AdminDrive[]>({
+    queryKey: adminKeys.drivesRoot,
+    queryFn: () => fetchAdminDrives(),
+    staleTime: 60_000,
+  });
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
@@ -164,22 +164,6 @@ export function AdminDrivesView({
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const loadDrives = async () => {
-    setLoading(true);
-    try {
-      const data = await fetchAdminDrives();
-      setDrives(data);
-    } catch (err) {
-      console.error('Failed to load drives', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadDrives();
-  }, []);
-
   const filteredDrives = useMemo(() => {
     return drives.filter((d) => {
       const matchSearch =
@@ -199,15 +183,33 @@ export function AdminDrivesView({
 
   const handleOpenManage = async (driveId: string, initialTab: typeof manageTab = 'assessments') => {
     setSelectedDriveId(driveId);
-    setLoadingDetail(true);
     setManageTab(initialTab);
+    const cachedDetail = queryClient.getQueryData<AdminDriveDetail>(adminKeys.driveDetail(driveId));
+    if (cachedDetail) {
+      setDriveDetail(cachedDetail);
+      setSelectedEligibleColleges(cachedDetail.eligible_colleges.map((c) => c.id));
+      setInvitations(cachedDetail.invitations || []);
+    } else {
+      setLoadingDetail(true);
+    }
     try {
-      const detail = await fetchAdminDriveDetail(driveId);
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.driveDetail(driveId),
+        queryFn: () => fetchAdminDriveDetail(driveId),
+        staleTime: 45_000,
+      });
       setDriveDetail(detail);
       setSelectedEligibleColleges(detail.eligible_colleges.map((c) => c.id));
       setInvitations(detail.invitations || []);
       if (initialTab === 'analytics' || initialTab === 'reports') {
-        fetchAdminDriveReports(driveId).then(setReports).catch(console.error);
+        void queryClient
+          .fetchQuery({
+            queryKey: adminKeys.driveReports(driveId),
+            queryFn: () => fetchAdminDriveReports(driveId),
+            staleTime: 30_000,
+          })
+          .then(setReports)
+          .catch(console.error);
       }
     } catch (err) {
       console.error('Failed to load drive detail', err);
@@ -222,9 +224,14 @@ export function AdminDrivesView({
 
     if (tab === 'registrations') {
       try {
-        const regs = await fetchAdminDriveRegistrations(selectedDriveId, {
-          status: regStatusFilter === 'ALL' ? undefined : regStatusFilter,
-          search: regSearch || undefined,
+        const regs = await queryClient.fetchQuery({
+          queryKey: adminKeys.driveRegistrations(selectedDriveId, regStatusFilter, regSearch),
+          queryFn: () =>
+            fetchAdminDriveRegistrations(selectedDriveId, {
+              status: regStatusFilter === 'ALL' ? undefined : regStatusFilter,
+              search: regSearch || undefined,
+            }),
+          staleTime: 25_000,
         });
         setRegistrations(regs);
       } catch (err) {
@@ -232,19 +239,31 @@ export function AdminDrivesView({
       }
     } else if (tab === 'invitations') {
       try {
-        const invs = await fetchAdminDriveInvitations(selectedDriveId);
+        const invs = await queryClient.fetchQuery({
+          queryKey: adminKeys.driveInvitations(selectedDriveId),
+          queryFn: () => fetchAdminDriveInvitations(selectedDriveId),
+          staleTime: 30_000,
+        });
         setInvitations(invs);
       } catch (err) {
         console.error(err);
       }
     } else if (tab === 'reports' || tab === 'analytics') {
       try {
-        const rep = await fetchAdminDriveReports(selectedDriveId);
+        const rep = await queryClient.fetchQuery({
+          queryKey: adminKeys.driveReports(selectedDriveId),
+          queryFn: () => fetchAdminDriveReports(selectedDriveId),
+          staleTime: 30_000,
+        });
         setReports(rep);
       } catch (err) {
         console.error(err);
       }
     } else if (tab === 'colleges') {
+      if (driveDetail?.eligible_colleges) {
+        setSelectedEligibleColleges(driveDetail.eligible_colleges.map((c) => c.id));
+        return;
+      }
       try {
         const elig = await fetchAdminDriveEligibility(selectedDriveId);
         setSelectedEligibleColleges(elig.eligible_colleges.map((c) => c.id));
@@ -284,8 +303,8 @@ export function AdminDrivesView({
         registration_end: '',
         eligible_college_ids: [],
       });
-      await loadDrives();
-      if (created && created.id) {
+      if (created?.id) {
+        prependDriveInCaches(created);
         handleOpenManage(created.id, 'assessments');
       }
     } catch (err: any) {
@@ -296,9 +315,16 @@ export function AdminDrivesView({
   };
 
   const handleOpenEdit = async (drive: AdminDrive | AdminDriveDetail) => {
-    setLoadingDetail(true);
+    const cachedDetail = queryClient.getQueryData<AdminDriveDetail>(adminKeys.driveDetail(drive.id));
+    if (!cachedDetail) {
+      setLoadingDetail(true);
+    }
     try {
-      const detail = await fetchAdminDriveDetail(drive.id);
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.driveDetail(drive.id),
+        queryFn: () => fetchAdminDriveDetail(drive.id),
+        staleTime: 45_000,
+      });
       setEditingDrive(detail);
       const assignedAssessmentIds = detail.drive_assessments?.map((da) => da.assessment) || [];
       const assignedCollegeIds = detail.eligible_colleges?.map((c) => c.id) || [];
@@ -333,6 +359,14 @@ export function AdminDrivesView({
       return;
     }
 
+    const prevAssessmentIds = new Set(
+      ((editingDrive as AdminDriveDetail).drive_assessments || []).map((da) => da.assessment)
+    );
+    const nextAssessmentIds = new Set(editForm.assessment_ids);
+    const assessmentsLinkChanged =
+      prevAssessmentIds.size !== nextAssessmentIds.size ||
+      [...prevAssessmentIds].some((id) => !nextAssessmentIds.has(id));
+
     setUpdating(true);
     try {
       const updated = await updateAdminDrive(editingDrive.id, {
@@ -351,12 +385,16 @@ export function AdminDrivesView({
       showToast(`Drive "${updated.name}" updated successfully.`);
       setIsEditOpen(false);
       setEditingDrive(null);
-      loadDrives();
-      if (selectedDriveId === editingDrive.id) {
+      patchDriveInCaches(updated);
+      if (selectedDriveId === updated.id) {
         setDriveDetail(updated);
       }
-      if (onRefreshAssessments) {
-        onRefreshAssessments();
+      if (assessmentsLinkChanged) {
+        if (onRefreshAssessments) {
+          onRefreshAssessments();
+        } else {
+          void queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
+        }
       }
     } catch (err: any) {
       showToast(err.response?.data?.error || err.response?.data?.detail || 'Failed to update drive.');
@@ -370,7 +408,7 @@ export function AdminDrivesView({
     try {
       await archiveAdminDrive(driveId);
       showToast(`Drive "${name}" archived.`);
-      loadDrives();
+      patchDriveInCaches({ id: driveId, status: 'ARCHIVED' } as AdminDrive);
       if (selectedDriveId === driveId) setSelectedDriveId(null);
     } catch (err: any) {
       showToast('Failed to archive drive.');
@@ -386,9 +424,18 @@ export function AdminDrivesView({
       });
       showToast('Assessment attached to drive.');
       setSelectedAssessmentToAdd('');
-      const detail = await fetchAdminDriveDetail(selectedDriveId);
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.driveDetail(selectedDriveId),
+        queryFn: () => fetchAdminDriveDetail(selectedDriveId),
+        staleTime: 0,
+      });
       setDriveDetail(detail);
-      loadDrives();
+      patchDriveInCaches(detail);
+      if (onRefreshAssessments) {
+        onRefreshAssessments();
+      } else {
+        void queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
+      }
     } catch (err: any) {
       showToast(err.response?.data?.error || 'Failed to add assessment.');
     }
@@ -399,9 +446,18 @@ export function AdminDrivesView({
     try {
       await removeAdminDriveAssessment(selectedDriveId, assessmentId);
       showToast('Assessment removed from drive.');
-      const detail = await fetchAdminDriveDetail(selectedDriveId);
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.driveDetail(selectedDriveId),
+        queryFn: () => fetchAdminDriveDetail(selectedDriveId),
+        staleTime: 0,
+      });
       setDriveDetail(detail);
-      loadDrives();
+      patchDriveInCaches(detail);
+      if (onRefreshAssessments) {
+        onRefreshAssessments();
+      } else {
+        void queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
+      }
     } catch (err: any) {
       showToast('Failed to remove assessment.');
     }
@@ -420,9 +476,7 @@ export function AdminDrivesView({
       setRegeneratingCode(true);
       const res = await regenerateAdminDriveCode(driveDetail.id);
       setDriveDetail((prev) => (prev ? { ...prev, drive_code: res.drive_code } : prev));
-      setDrives((prev) =>
-        prev.map((d) => (d.id === driveDetail.id ? { ...d, drive_code: res.drive_code } : d))
-      );
+      patchDriveInCaches({ id: driveDetail.id, drive_code: res.drive_code } as AdminDrive);
       showToast(`Access code regenerated successfully: ${res.drive_code}`);
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Failed to regenerate access code.');
@@ -446,7 +500,11 @@ export function AdminDrivesView({
       setNewInviteLabel('');
       setNewInviteMaxUses('');
       setNewInviteExpiry('');
-      const invs = await fetchAdminDriveInvitations(selectedDriveId);
+      const invs = await queryClient.fetchQuery({
+        queryKey: adminKeys.driveInvitations(selectedDriveId),
+        queryFn: () => fetchAdminDriveInvitations(selectedDriveId),
+        staleTime: 0,
+      });
       setInvitations(invs);
     } catch (err: any) {
       showToast(err.response?.data?.error || 'Failed to create invitation.');
@@ -458,7 +516,11 @@ export function AdminDrivesView({
     try {
       await revokeAdminDriveInvitation(selectedDriveId, invitationId);
       showToast('Invitation revoked.');
-      const invs = await fetchAdminDriveInvitations(selectedDriveId);
+      const invs = await queryClient.fetchQuery({
+        queryKey: adminKeys.driveInvitations(selectedDriveId),
+        queryFn: () => fetchAdminDriveInvitations(selectedDriveId),
+        staleTime: 0,
+      });
       setInvitations(invs);
     } catch (err: any) {
       showToast('Failed to revoke invitation.');
@@ -470,8 +532,13 @@ export function AdminDrivesView({
     try {
       await updateAdminDriveEligibility(selectedDriveId, selectedEligibleColleges);
       showToast('Drive eligibility requirements saved.');
-      const detail = await fetchAdminDriveDetail(selectedDriveId);
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.driveDetail(selectedDriveId),
+        queryFn: () => fetchAdminDriveDetail(selectedDriveId),
+        staleTime: 0,
+      });
       setDriveDetail(detail);
+      patchDriveInCaches(detail);
     } catch (err: any) {
       showToast('Failed to save eligibility.');
     }

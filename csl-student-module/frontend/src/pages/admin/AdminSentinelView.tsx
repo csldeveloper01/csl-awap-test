@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminKeys, useDebouncedValue } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
 import { PageContainer, SectionHeader, StatusBadge, EmptyState } from '../../components/ui';
@@ -143,9 +145,7 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
   onReviewAttempt,
 }) => {
   const { tokens } = useAdminTheme();
-  const [sessions, setSessions] = useState<AdminProctoringSessionSummary[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string>('');
+  const queryClient = useQueryClient();
 
   // Filters
   const [selectedAssessment, setSelectedAssessment] = useState<string>('');
@@ -153,13 +153,12 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
   const [selectedRiskLevel, setSelectedRiskLevel] = useState<string>('');
   const [selectedReviewStatus, setSelectedReviewStatus] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const debouncedSearch = useDebouncedValue(searchQuery.trim(), 250);
   const [flaggedOnly, setFlaggedOnly] = useState<boolean>(false);
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [sentinelTab, setSentinelTab] = useState<'sessions' | 'incidents'>('sessions');
 
-  // Incident Timeline State
-  const [incidents, setIncidents] = useState<AdminProctoringIncidentItem[]>([]);
-  const [incidentsLoading, setIncidentsLoading] = useState<boolean>(false);
+  // Incident Timeline Filters
   const [incidentEventTypeFilter, setIncidentEventTypeFilter] = useState<string>('');
   const [incidentSeverityFilter, setIncidentSeverityFilter] = useState<string>('');
   const [incidentAutoSubmittedOnly, setIncidentAutoSubmittedOnly] = useState<boolean>(false);
@@ -179,55 +178,68 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
   const [lightboxEvidence, setLightboxEvidence] = useState<{ id: string; trigger: string; timestamp: string } | null>(null);
   const [lightboxBlobUrl, setLightboxBlobUrl] = useState<string | null>(null);
 
-  // Load Sessions List
-  const loadSessions = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError('');
-      const data = await getAdminProctoringSessions({
-        assessment_id: selectedAssessment || undefined,
-        status: selectedStatus || undefined,
-        risk_level: selectedRiskLevel || undefined,
-        review_status: selectedReviewStatus || undefined,
-        flagged: flaggedOnly ? true : undefined,
-        search: searchQuery || undefined,
-      });
-      setSessions(data);
-    } catch (err: any) {
-      console.error('Failed to load sentinel proctoring sessions:', err);
-      setError(err?.response?.data?.detail || 'Failed to load proctoring sessions.');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedAssessment, selectedStatus, selectedRiskLevel, selectedReviewStatus, flaggedOnly, searchQuery]);
+  const sessionFilters = useMemo(
+    () => ({
+      assessment_id: selectedAssessment || undefined,
+      status: selectedStatus || undefined,
+      risk_level: selectedRiskLevel || undefined,
+      review_status: selectedReviewStatus || undefined,
+      flagged: flaggedOnly ? true : undefined,
+      search: debouncedSearch || undefined,
+    }),
+    [selectedAssessment, selectedStatus, selectedRiskLevel, selectedReviewStatus, flaggedOnly, debouncedSearch]
+  );
 
-  useEffect(() => {
-    loadSessions();
-  }, [loadSessions]);
+  const {
+    data: sessions = [],
+    isLoading: loading,
+    error: sessionsQueryError,
+    refetch: refetchSessions,
+  } = useQuery<AdminProctoringSessionSummary[]>({
+    queryKey: adminKeys.sentinelSessionsList(sessionFilters),
+    queryFn: () => getAdminProctoringSessions(sessionFilters),
+    placeholderData: keepPreviousData,
+    staleTime: 12_000,
+    refetchInterval: autoRefresh && sentinelTab === 'sessions' ? 15_000 : false,
+  });
 
-  const loadIncidents = useCallback(async () => {
-    try {
-      setIncidentsLoading(true);
-      const data = await getAdminProctoringIncidents({
-        search: searchQuery || undefined,
-        assessment_id: selectedAssessment || undefined,
-        event_type: incidentEventTypeFilter || undefined,
-        severity: incidentSeverityFilter || undefined,
-        auto_submitted_only: incidentAutoSubmittedOnly || undefined,
-      });
-      setIncidents(data.incidents || []);
-    } catch (err) {
-      console.error('Failed to load proctoring incidents timeline:', err);
-    } finally {
-      setIncidentsLoading(false);
-    }
-  }, [searchQuery, selectedAssessment, incidentEventTypeFilter, incidentSeverityFilter, incidentAutoSubmittedOnly]);
+  const error =
+    (sessionsQueryError as any)?.response?.data?.detail ||
+    (sessionsQueryError ? 'Failed to load proctoring sessions.' : '');
 
-  useEffect(() => {
-    if (sentinelTab === 'incidents') {
-      loadIncidents();
-    }
-  }, [sentinelTab, loadIncidents]);
+  const loadSessions = async () => {
+    await refetchSessions();
+  };
+
+  const incidentFilters = useMemo(
+    () => ({
+      search: debouncedSearch || undefined,
+      assessment_id: selectedAssessment || undefined,
+      event_type: incidentEventTypeFilter || undefined,
+      severity: incidentSeverityFilter || undefined,
+      auto_submitted_only: incidentAutoSubmittedOnly || undefined,
+    }),
+    [debouncedSearch, selectedAssessment, incidentEventTypeFilter, incidentSeverityFilter, incidentAutoSubmittedOnly]
+  );
+
+  const {
+    data: incidents = [],
+    isLoading: incidentsLoading,
+    refetch: refetchIncidents,
+  } = useQuery<AdminProctoringIncidentItem[]>({
+    queryKey: adminKeys.sentinelIncidentsList(incidentFilters),
+    queryFn: async () => {
+      const data = await getAdminProctoringIncidents(incidentFilters);
+      return data.incidents || [];
+    },
+    enabled: sentinelTab === 'incidents',
+    placeholderData: keepPreviousData,
+    staleTime: 15_000,
+  });
+
+  const loadIncidents = async () => {
+    await refetchIncidents();
+  };
 
   const handleReviewIncident = async (
     eventId: number,
@@ -235,32 +247,40 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
   ) => {
     try {
       const res = await reviewAdminProctoringIncident(eventId, reviewStatus);
-      setIncidents((prev) =>
-        prev.map((item) =>
-          item.id === eventId ? { ...item, review_status: res.review_status as any } : item
-        )
+      queryClient.setQueriesData<AdminProctoringIncidentItem[]>(
+        { queryKey: adminKeys.sentinelIncidentsRoot },
+        (prev) =>
+          Array.isArray(prev)
+            ? prev.map((item) =>
+                item.id === eventId ? { ...item, review_status: res.review_status as any } : item
+              )
+            : prev
       );
     } catch {
       alert('Failed to update incident review status.');
     }
   };
 
-  // Periodic Auto-refresh
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      loadSessions();
-    }, 15000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, loadSessions]);
-
   // Load Session Dossier Detail
   const handleOpenDossier = async (sessionId: string) => {
     setActiveSessionId(sessionId);
-    setLoadingDetail(true);
     setReviewSuccessMsg('');
+    const cached = queryClient.getQueryData<AdminProctoringSessionDetail>(
+      adminKeys.sentinelSessionDetail(sessionId)
+    );
+    if (cached) {
+      setSessionDetail(cached);
+      setReviewDecision(cached.review_status === 'PENDING' ? 'CLEARED' : cached.review_status);
+      setReviewNotes(cached.review_notes || '');
+      return;
+    }
+    setLoadingDetail(true);
     try {
-      const detail = await getAdminProctoringSessionDetail(sessionId);
+      const detail = await queryClient.fetchQuery({
+        queryKey: adminKeys.sentinelSessionDetail(sessionId),
+        queryFn: () => getAdminProctoringSessionDetail(sessionId),
+        staleTime: 30_000,
+      });
       setSessionDetail(detail);
       setReviewDecision(detail.review_status === 'PENDING' ? 'CLEARED' : detail.review_status);
       setReviewNotes(detail.review_notes || '');
@@ -286,10 +306,20 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
       await reviewAdminProctoringSession(activeSessionId, reviewDecision, reviewNotes);
       setReviewSuccessMsg('Review status updated successfully.');
       setTimeout(() => setReviewSuccessMsg(''), 3000);
-      // Refresh detail and list
       const updated = await getAdminProctoringSessionDetail(activeSessionId);
+      queryClient.setQueryData(adminKeys.sentinelSessionDetail(activeSessionId), updated);
       setSessionDetail(updated);
-      loadSessions();
+      queryClient.setQueriesData<AdminProctoringSessionSummary[]>(
+        { queryKey: adminKeys.sentinelSessionsRoot },
+        (prev) =>
+          Array.isArray(prev)
+            ? prev.map((s) =>
+                s.id === activeSessionId
+                  ? { ...s, review_status: updated.review_status }
+                  : s
+              )
+            : prev
+      );
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Failed to submit review decision.');
     } finally {

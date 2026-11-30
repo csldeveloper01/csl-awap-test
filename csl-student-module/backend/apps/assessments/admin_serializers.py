@@ -107,6 +107,8 @@ class AdminAssessmentSectionAllocationSerializer(serializers.ModelSerializer):
         ]
 
     def get_available_questions_count(self, obj):
+        if hasattr(obj, "_cached_available_questions_count"):
+            return obj._cached_available_questions_count
         from .section_inheritance_service import get_section_question_count_for_assessment
         return get_section_question_count_for_assessment(obj.assessment, obj.section)
 
@@ -145,12 +147,18 @@ class AdminCollegeListSerializer(serializers.ModelSerializer):
         ]
 
     def get_candidates_count(self, obj):
-        return getattr(obj, "annotated_candidates_count", obj.candidates.count())
+        if hasattr(obj, "annotated_candidates_count"):
+            return obj.annotated_candidates_count
+        return obj.candidates.count()
 
     def get_assigned_assessments_count(self, obj):
-        return getattr(obj, "annotated_assessments_count", obj.assigned_assessments.count())
+        if hasattr(obj, "annotated_assessments_count"):
+            return obj.annotated_assessments_count
+        return obj.assigned_assessments.count()
 
     def get_active_attempts_count(self, obj):
+        if hasattr(obj, "annotated_active_attempts_count"):
+            return obj.annotated_active_attempts_count
         return AssessmentAttempt.objects.filter(
             candidate__college_ref=obj,
             state__in=[AssessmentAttempt.State.CREATED, AssessmentAttempt.State.IN_PROGRESS],
@@ -322,7 +330,35 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
 
     def get_sections(self, obj):
         try:
-            allocs = obj.section_allocations.select_related("section").order_by("order", "id")
+            prefetched = getattr(obj, "_prefetched_objects_cache", {})
+            if "section_allocations" in prefetched:
+                allocs = sorted(obj.section_allocations.all(), key=lambda a: (a.order, a.id))
+            else:
+                allocs = list(obj.section_allocations.select_related("section").order_by("order", "id"))
+            if allocs and ("questions" in prefetched and "pool_sources" in prefetched):
+                available_questions = self._get_cached_explicit_questions(obj)
+                for alloc in allocs:
+                    sec = alloc.section
+                    if not sec:
+                        alloc._cached_available_questions_count = 0
+                        continue
+                    sec_code = (sec.code or "").strip().lower()
+                    sec_name = (sec.name or "").strip().lower()
+                    cnt = 0
+                    for q in available_questions:
+                        q_stype = (q.section_type or "").strip().lower()
+                        q_sec = getattr(q, "section", None)
+                        q_sec_code = (q_sec.code or "").strip().lower() if q_sec else ""
+                        q_sec_name = (q_sec.name or "").strip().lower() if q_sec else ""
+                        if (
+                            q.section_id == sec.id
+                            or q_stype == sec_code
+                            or q_stype == sec_name
+                            or q_sec_code == sec_code
+                            or q_sec_name == sec_name
+                        ):
+                            cnt += 1
+                    alloc._cached_available_questions_count = cnt
             return AdminAssessmentSectionAllocationSerializer(allocs, many=True).data
         except Exception:
             return []
@@ -330,7 +366,35 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
     def get_is_open(self, obj):
         return obj.is_currently_open()
 
-    def _get_explicit_assessment_pool_qs(self, obj):
+    def _get_cached_explicit_questions(self, obj):
+        """
+        Resolves active direct + pool-sourced QuestionBank rows once per Assessment instance,
+        reusing prefetched relations when present to eliminate repeated N+1 queries.
+        """
+        cached = getattr(obj, "_cached_explicit_pool_questions", None)
+        if cached is not None:
+            return cached
+
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "questions" in prefetched and "pool_sources" in prefetched:
+            seen_ids = set()
+            items = []
+            for q in obj.questions.all():
+                if getattr(q, "is_active", False) and q.id not in seen_ids:
+                    seen_ids.add(q.id)
+                    items.append(q)
+            for src in obj.pool_sources.all():
+                pool = getattr(src, "pool", None)
+                if not pool or not getattr(pool, "is_active", False):
+                    continue
+                for p_item in pool.items.all():
+                    q = getattr(p_item, "question", None)
+                    if q and getattr(q, "is_active", False) and q.id not in seen_ids:
+                        seen_ids.add(q.id)
+                        items.append(q)
+            setattr(obj, "_cached_explicit_pool_questions", items)
+            return items
+
         direct_ids = set(obj.questions.filter(is_active=True).values_list("id", flat=True))
         pool_ids = set(
             QuestionBank.objects.filter(
@@ -341,36 +405,50 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
         )
         combined_ids = direct_ids | pool_ids
         if not combined_ids:
-            return QuestionBank.objects.none()
-        return QuestionBank.objects.filter(id__in=combined_ids, is_active=True)
+            items = []
+        else:
+            items = list(QuestionBank.objects.filter(id__in=combined_ids, is_active=True).select_related("section"))
+        setattr(obj, "_cached_explicit_pool_questions", items)
+        return items
 
     def get_pool_questions_count(self, obj):
-        return self._get_explicit_assessment_pool_qs(obj).count()
+        return len(self._get_cached_explicit_questions(obj))
 
     def get_pool_aptitude_count(self, obj):
-        return self._get_explicit_assessment_pool_qs(obj).filter(section_type=QuestionBank.SectionType.APTITUDE).count()
+        return sum(1 for q in self._get_cached_explicit_questions(obj) if q.section_type == QuestionBank.SectionType.APTITUDE)
 
     def get_pool_coding_count(self, obj):
-        return self._get_explicit_assessment_pool_qs(obj).filter(section_type=QuestionBank.SectionType.CODING).count()
+        return sum(1 for q in self._get_cached_explicit_questions(obj) if q.section_type == QuestionBank.SectionType.CODING)
 
     def get_pool_sufficient(self, obj):
-        from django.db.models import Q
-        available_qs = self._get_explicit_assessment_pool_qs(obj)
-        if not available_qs.exists():
+        available_questions = self._get_cached_explicit_questions(obj)
+        if not available_questions:
             return False
         try:
-            allocs = obj.section_allocations.select_related("section").all()
-            if allocs.exists():
+            prefetched = getattr(obj, "_prefetched_objects_cache", {})
+            if "section_allocations" in prefetched:
+                allocs = list(obj.section_allocations.all())
+            else:
+                allocs = list(obj.section_allocations.select_related("section").all())
+            if allocs:
                 for alloc in allocs:
                     sec = alloc.section
-                    sec_filter = (
-                        Q(section=sec)
-                        | Q(section_type__iexact=sec.code)
-                        | Q(section_type__iexact=sec.name)
-                        | Q(section__code__iexact=sec.code)
-                        | Q(section__name__iexact=sec.name)
-                    )
-                    cnt = available_qs.filter(sec_filter).distinct().count()
+                    sec_code = (sec.code or "").strip().lower()
+                    sec_name = (sec.name or "").strip().lower()
+                    cnt = 0
+                    for q in available_questions:
+                        q_stype = (q.section_type or "").strip().lower()
+                        q_sec = getattr(q, "section", None)
+                        q_sec_code = (q_sec.code or "").strip().lower() if q_sec else ""
+                        q_sec_name = (q_sec.name or "").strip().lower() if q_sec else ""
+                        if (
+                            q.section_id == sec.id
+                            or q_stype == sec_code
+                            or q_stype == sec_name
+                            or q_sec_code == sec_code
+                            or q_sec_name == sec_name
+                        ):
+                            cnt += 1
                     if cnt < alloc.question_count:
                         return False
                 return True
@@ -380,28 +458,44 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
         cod_req = obj.coding_count or 0
         if apt_req == 0 and cod_req == 0:
             return False
-        apt = available_qs.filter(section_type=QuestionBank.SectionType.APTITUDE).count()
-        cod = available_qs.filter(section_type=QuestionBank.SectionType.CODING).count()
+        apt = sum(1 for q in available_questions if q.section_type == QuestionBank.SectionType.APTITUDE)
+        cod = sum(1 for q in available_questions if q.section_type == QuestionBank.SectionType.CODING)
         return (apt >= apt_req) and (cod >= cod_req)
 
     def get_eligible_colleges(self, obj):
         return [{"id": c.id, "name": c.name, "code": c.code} for c in obj.eligible_colleges.all()]
 
     def get_eligible_colleges_count(self, obj):
+        if hasattr(obj, "annotated_eligible_colleges_count"):
+            return obj.annotated_eligible_colleges_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "eligible_colleges" in prefetched:
+            return len(obj.eligible_colleges.all())
         return obj.eligible_colleges.count()
 
     def get_eligible_candidates_count(self, obj):
+        if hasattr(obj, "annotated_eligible_candidates_count"):
+            return obj.annotated_eligible_candidates_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "eligible_candidates" in prefetched:
+            return len(obj.eligible_candidates.all())
         return obj.eligible_candidates.count()
 
     def get_attempts_count(self, obj):
+        if hasattr(obj, "annotated_attempts_count"):
+            return obj.annotated_attempts_count
         return obj.attempts.count()
 
     def get_in_progress_count(self, obj):
+        if hasattr(obj, "annotated_in_progress_count"):
+            return obj.annotated_in_progress_count
         return obj.attempts.filter(
             state__in=[AssessmentAttempt.State.CREATED, AssessmentAttempt.State.IN_PROGRESS]
         ).count()
 
     def get_submitted_count(self, obj):
+        if hasattr(obj, "annotated_submitted_count"):
+            return obj.annotated_submitted_count
         return obj.attempts.filter(
             state__in=[
                 AssessmentAttempt.State.SUBMITTED,
@@ -411,18 +505,35 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
 
     def get_drives(self, obj):
         try:
+            prefetched = getattr(obj, "_prefetched_objects_cache", {})
+            if "assessment_drives" in prefetched:
+                return [
+                    {"id": str(da.drive.id), "name": da.drive.name, "code": da.drive.code, "drive_code": da.drive.drive_code}
+                    for da in obj.assessment_drives.all()
+                    if da.drive
+                ]
             return [{"id": str(d.id), "name": d.name, "code": d.code, "drive_code": d.drive_code} for d in obj.drives.all()]
         except Exception:
             return []
 
     def get_drives_count(self, obj):
         try:
+            prefetched = getattr(obj, "_prefetched_objects_cache", {})
+            if "drives" in prefetched:
+                return len(obj.drives.all())
+            if "assessment_drives" in prefetched:
+                return len({da.drive_id for da in obj.assessment_drives.all()})
             return obj.drives.count()
         except Exception:
             return 0
 
     def get_is_standalone(self, obj):
         try:
+            prefetched = getattr(obj, "_prefetched_objects_cache", {})
+            if "assessment_drives" in prefetched:
+                if any(da.status == "ACTIVE" for da in obj.assessment_drives.all()):
+                    return False
+                return getattr(obj, "is_standalone", True)
             from .models import DriveAssessment
             if DriveAssessment.objects.filter(assessment_id=obj.id, status="ACTIVE").exists():
                 return False
@@ -431,6 +542,8 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
             return True
 
     def get_started_attempts_count(self, obj):
+        if hasattr(obj, "annotated_started_attempts_count"):
+            return obj.annotated_started_attempts_count
         return obj.attempts.filter(started_at__isnull=False, is_simulation=False).count()
 
 
@@ -1429,6 +1542,8 @@ class AdminLiveAttemptSerializer(serializers.ModelSerializer):
     def get_is_manual_evaluation_pending(self, obj):
         if obj.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION:
             return True
+        if hasattr(obj, "annotated_pending_code_eval"):
+            return bool(obj.annotated_pending_code_eval)
         return obj.code_submissions.filter(
             review_status__in=[
                 CodeSubmission.ReviewStatus.PENDING_REVIEW,
@@ -1453,6 +1568,11 @@ class AdminLiveAttemptSerializer(serializers.ModelSerializer):
         return max(0, int(rem))
 
     def get_answered_count(self, obj):
+        if hasattr(obj, "annotated_answered_count"):
+            return obj.annotated_answered_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "question_snapshots" in prefetched:
+            return sum(1 for s in obj.question_snapshots.all() if (s.selected_option or "") != "")
         return obj.question_snapshots.exclude(selected_option="").count()
     def get_code_submissions(self, obj):
         submissions = obj.code_submissions.select_related("programming_question__question").prefetch_related("test_results__test_case").all()
@@ -1492,7 +1612,10 @@ class AdminLiveAttemptSerializer(serializers.ModelSerializer):
 
 
     def get_total_questions(self, obj):
-        if hasattr(obj, "_prefetched_objects_cache") and "question_snapshots" in obj._prefetched_objects_cache:
+        if hasattr(obj, "annotated_total_questions"):
+            if obj.annotated_total_questions:
+                return obj.annotated_total_questions
+        elif hasattr(obj, "_prefetched_objects_cache") and "question_snapshots" in obj._prefetched_objects_cache:
             count = len(obj.question_snapshots.all())
             if count:
                 return count
@@ -1502,12 +1625,17 @@ class AdminLiveAttemptSerializer(serializers.ModelSerializer):
                 return count
         if obj.assessment:
             allocs = obj.assessment.section_allocations.all()
-            if allocs.exists():
+            if allocs:
                 return sum(a.question_count for a in allocs)
             return (obj.assessment.aptitude_count or 0) + (obj.assessment.coding_count or 0)
         return 50
 
     def get_integrity_events_count(self, obj):
+        if hasattr(obj, "annotated_integrity_events_count"):
+            return obj.annotated_integrity_events_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "integrity_events" in prefetched:
+            return len(obj.integrity_events.all())
         return obj.integrity_events.count()
 
 
@@ -1670,6 +1798,8 @@ class AdminAttemptReviewSerializer(serializers.ModelSerializer):
     def get_is_manual_evaluation_pending(self, obj):
         if obj.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION:
             return True
+        if hasattr(obj, "annotated_pending_code_eval"):
+            return bool(obj.annotated_pending_code_eval)
         return obj.code_submissions.filter(
             review_status__in=[
                 CodeSubmission.ReviewStatus.PENDING_REVIEW,
@@ -1709,6 +1839,11 @@ class AdminAttemptReviewSerializer(serializers.ModelSerializer):
         return 0
 
     def get_answered_count(self, obj):
+        if hasattr(obj, "annotated_answered_count"):
+            return obj.annotated_answered_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "question_snapshots" in prefetched:
+            return sum(1 for s in obj.question_snapshots.all() if (s.selected_option or "") != "")
         return obj.question_snapshots.exclude(selected_option="").count()
     def get_code_submissions(self, obj):
         submissions = obj.code_submissions.select_related(
@@ -1816,6 +1951,8 @@ class AdminResultSerializer(serializers.ModelSerializer):
     def get_is_manual_evaluation_pending(self, obj):
         if obj.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION:
             return True
+        if hasattr(obj, "annotated_pending_code_eval"):
+            return bool(obj.annotated_pending_code_eval)
         return obj.code_submissions.filter(
             review_status__in=[
                 CodeSubmission.ReviewStatus.PENDING_REVIEW,
@@ -1892,6 +2029,11 @@ class AdminQuestionPoolSerializer(serializers.ModelSerializer):
         return self._get_breakdown(obj)["total"]
 
     def get_assessments_count(self, obj):
+        if hasattr(obj, "annotated_assessments_count"):
+            return obj.annotated_assessments_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "assessment_sources" in prefetched:
+            return len(obj.assessment_sources.all())
         return obj.assessment_sources.count()
 
     def get_mcq_count(self, obj):
@@ -2179,15 +2321,35 @@ class AdminDriveListSerializer(serializers.ModelSerializer):
         ]
 
     def get_assessments_count(self, obj):
+        if hasattr(obj, "annotated_assessments_count"):
+            return obj.annotated_assessments_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "drive_assessments" in prefetched:
+            return len(obj.drive_assessments.all())
         return obj.drive_assessments.count()
 
     def get_registrations_count(self, obj):
+        if hasattr(obj, "annotated_registrations_count"):
+            return obj.annotated_registrations_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "registrations" in prefetched:
+            return len(obj.registrations.all())
         return obj.registrations.count()
 
     def get_eligible_colleges_count(self, obj):
+        if hasattr(obj, "annotated_eligible_colleges_count"):
+            return obj.annotated_eligible_colleges_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "eligible_colleges" in prefetched:
+            return len(obj.eligible_colleges.all())
         return obj.eligible_colleges.count()
 
     def get_active_invitations_count(self, obj):
+        if hasattr(obj, "annotated_active_invitations_count"):
+            return obj.annotated_active_invitations_count
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "invitations" in prefetched:
+            return sum(1 for inv in obj.invitations.all() if inv.is_active)
         return obj.invitations.filter(is_active=True).count()
 
 

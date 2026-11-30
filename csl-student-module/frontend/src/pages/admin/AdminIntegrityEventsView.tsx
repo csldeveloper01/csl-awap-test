@@ -1,4 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminKeys, useDebouncedValue } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
 import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState } from '../../components/ui';
@@ -16,11 +18,11 @@ interface AdminIntegrityEventsViewProps {
 
 export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEventsViewProps) {
   const { tokens } = useAdminTheme();
-  const [events, setEvents] = useState<AdminIntegrityEvent[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
   const [eventTypeFilter, setEventTypeFilter] = useState('');
   const [reviewFilter, setReviewFilter] = useState<'ALL' | 'UNREVIEWED' | 'REVIEWED'>('ALL');
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
 
   // Bulk and Selection state
   const [selectedEventIds, setSelectedEventIds] = useState<number[]>([]);
@@ -32,29 +34,28 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
   const [modalReviewNotes, setModalReviewNotes] = useState('');
   const [savingReview, setSavingReview] = useState(false);
 
-  const loadEvents = async () => {
-    try {
-      setLoading(true);
-      let isReviewedParam: boolean | undefined = undefined;
-      if (reviewFilter === 'UNREVIEWED') isReviewedParam = false;
-      if (reviewFilter === 'REVIEWED') isReviewedParam = true;
+  const isReviewedParam =
+    reviewFilter === 'UNREVIEWED' ? false : reviewFilter === 'REVIEWED' ? true : undefined;
 
-      const data = await getAdminIntegrityEvents({
+  const { data: events = [], isLoading: loading, refetch } = useQuery<AdminIntegrityEvent[]>({
+    queryKey: adminKeys.integrityEventsList({
+      eventType: eventTypeFilter || undefined,
+      reviewFilter,
+      search: debouncedSearch || undefined,
+    }),
+    queryFn: () =>
+      getAdminIntegrityEvents({
         event_type: eventTypeFilter || undefined,
         is_reviewed: isReviewedParam,
-        search: search || undefined,
-      });
-      setEvents(data);
-    } catch {
-      alert('Failed to load integrity audit events.');
-    } finally {
-      setLoading(false);
-    }
-  };
+        search: debouncedSearch || undefined,
+      }),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  });
 
-  useEffect(() => {
-    loadEvents();
-  }, [eventTypeFilter, reviewFilter]);
+  const loadEvents = async () => {
+    await refetch();
+  };
 
   const openReviewModal = (ev: AdminIntegrityEvent) => {
     setSelectedEvent(ev);
@@ -74,9 +75,13 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
         modalReviewNotes
       );
 
-      // Update in local state
-      setEvents((prev) =>
-        prev.map((ev) => (ev.id === selectedEvent.id ? { ...ev, ...res.event } : ev))
+      // Patch cached event queries in-place without refetches
+      queryClient.setQueriesData<AdminIntegrityEvent[]>(
+        { queryKey: adminKeys.integrityEventsRoot },
+        (prev) =>
+          Array.isArray(prev)
+            ? prev.map((ev) => (ev.id === selectedEvent.id ? { ...ev, ...res.event } : ev))
+            : prev
       );
       setSelectedEvent(null);
     } catch {
@@ -108,7 +113,10 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
 
     try {
       await deleteAdminIntegrityEvent(ev.id);
-      setEvents((prev) => prev.filter((item) => item.id !== ev.id));
+      queryClient.setQueriesData<AdminIntegrityEvent[]>(
+        { queryKey: adminKeys.integrityEventsRoot },
+        (prev) => (Array.isArray(prev) ? prev.filter((item) => item.id !== ev.id) : prev)
+      );
       setSelectedEventIds((prev) => prev.filter((id) => id !== ev.id));
     } catch {
       alert('Failed to delete integrity event record.');
@@ -124,10 +132,14 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
 
     try {
       setBulkDeleting(true);
+      const idsToDelete = new Set(selectedEventIds);
       const res = await bulkDeleteAdminIntegrityEvents(selectedEventIds);
       alert(res.message);
       setSelectedEventIds([]);
-      loadEvents();
+      queryClient.setQueriesData<AdminIntegrityEvent[]>(
+        { queryKey: adminKeys.integrityEventsRoot },
+        (prev) => (Array.isArray(prev) ? prev.filter((item) => !idsToDelete.has(item.id)) : prev)
+      );
     } catch {
       alert('Failed to delete selected integrity audit events.');
     } finally {

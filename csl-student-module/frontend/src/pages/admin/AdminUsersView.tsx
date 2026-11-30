@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminKeys } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { PageContainer, SectionHeader, StatusBadge, EmptyState } from '../../components/ui';
 import {
@@ -11,8 +13,7 @@ import {
 
 export function AdminUsersView() {
   const { tokens } = useAdminTheme();
-  const [users, setUsers] = useState<AdminStaffUser[]>([]);
-  const [loading, setLoading] = useState(true);
+  const queryClient = useQueryClient();
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createForm, setCreateForm] = useState({
     name: '',
@@ -24,21 +25,15 @@ export function AdminUsersView() {
   const [createSuccess, setCreateSuccess] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const fetchUsers = async () => {
-    setLoading(true);
-    try {
-      const data = await getAdminUsers();
-      setUsers(data);
-    } catch (err: any) {
-      console.error('Failed to fetch administrator accounts:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { data: users = [], isLoading: loading, refetch } = useQuery<AdminStaffUser[]>({
+    queryKey: adminKeys.users,
+    queryFn: () => getAdminUsers(),
+    staleTime: 60_000,
+  });
 
-  useEffect(() => {
-    fetchUsers();
-  }, []);
+  const fetchUsers = async () => {
+    await refetch();
+  };
 
   const handleToggleStatus = async (user: AdminStaffUser) => {
     const action = user.is_active ? 'deactivate' : 'activate';
@@ -50,7 +45,11 @@ export function AdminUsersView() {
     try {
       const res = await toggleAdminUserStatus(user.id);
       alert(res.message);
-      fetchUsers();
+      queryClient.setQueryData<AdminStaffUser[]>(adminKeys.users, (prev) =>
+        Array.isArray(prev)
+          ? prev.map((u) => (u.id === user.id ? { ...u, is_active: !user.is_active } : u))
+          : prev
+      );
     } catch (err: any) {
       const msg = err.response?.data?.error || err.message || 'Failed to toggle user status.';
       alert(`Action Blocked: ${msg}`);
@@ -66,7 +65,9 @@ export function AdminUsersView() {
     try {
       const res = await deleteAdminUser(user.id);
       alert(res.message);
-      fetchUsers();
+      queryClient.setQueryData<AdminStaffUser[]>(adminKeys.users, (prev) =>
+        Array.isArray(prev) ? prev.filter((u) => u.id !== user.id) : prev
+      );
     } catch (err: any) {
       const msg = err.response?.data?.error || err.message || 'Failed to delete user account.';
       alert(`Deletion Denied: ${msg}`);

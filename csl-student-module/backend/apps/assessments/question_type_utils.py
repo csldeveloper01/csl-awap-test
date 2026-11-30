@@ -53,10 +53,14 @@ def get_payload_canonical_type(data: Mapping[str, Any], fallback_question: Any =
 
 
 def get_pool_type_breakdown(pool: Any) -> Dict[str, Any]:
-    """Inspect all questions currently inside a QuestionPool."""
-    items = list(
-        pool.items.select_related("question", "question__programming_details").all()
-    )
+    """Inspect all questions currently inside a QuestionPool, reusing prefetched items when loaded."""
+    prefetched = getattr(pool, "_prefetched_objects_cache", {})
+    if "items" in prefetched:
+        items = list(pool.items.all())
+    else:
+        items = list(
+            pool.items.select_related("question", "question__programming_details").all()
+        )
     mcq_ids: List[int] = []
     coding_ids: List[int] = []
 
