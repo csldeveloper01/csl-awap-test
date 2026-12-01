@@ -42,6 +42,20 @@ export interface CollegeOption {
   location?: string;
 }
 
+export interface DepartmentOption {
+  id: number;
+  college_id: number;
+  name: string;
+  code?: string;
+  sections_count?: number;
+}
+
+export interface CollegeSectionOption {
+  id: number;
+  department_id: number;
+  name: string;
+}
+
 export interface CandidateAssessmentItem {
   id: string;
   code: string;
@@ -99,7 +113,9 @@ export interface RegistrationPayload {
   college?: string;
   college_id?: number;
   email: string;
-  department: string;
+  department?: string;
+  department_id?: number;
+  section_id?: number;
   year_of_study: string;
   phone_number: string;
   assessment_id?: string;
@@ -114,6 +130,10 @@ export interface RegisterResponse {
   full_name?: string;
   college?: string;
   college_id?: number | null;
+  department?: string;
+  department_id?: number | null;
+  section?: string;
+  section_id?: number | null;
   already_completed: boolean;
   is_active_attempt?: boolean;
   attempt_id?: string;
@@ -291,6 +311,16 @@ export const getStudentColleges = async (params?: { search?: string; drive_code?
   return [];
 };
 
+export const getCollegeDepartments = async (collegeId: number): Promise<DepartmentOption[]> => {
+  const res = await assessmentApi.get<DepartmentOption[]>(`/colleges/${collegeId}/departments/`);
+  return Array.isArray(res.data) ? res.data : [];
+};
+
+export const getDepartmentSections = async (departmentId: number): Promise<CollegeSectionOption[]> => {
+  const res = await assessmentApi.get<CollegeSectionOption[]>(`/departments/${departmentId}/sections/`);
+  return Array.isArray(res.data) ? res.data : [];
+};
+
 
 
 export const registerCandidate = async (payload: RegistrationPayload): Promise<RegisterResponse> => {
@@ -440,6 +470,12 @@ export const recoverStudentAttempt = async (
   if (res.data.token) {
     sessionStorage.setItem('csl_assessment_token', res.data.token);
     localStorage.setItem('csl_assessment_token', res.data.token);
+  }
+  if (res.data.attempt_id) {
+    sessionStorage.setItem('csl_attempt_id', res.data.attempt_id);
+  }
+  if (res.data.assessment?.id) {
+    sessionStorage.setItem('csl_assessment_id', res.data.assessment.id);
   }
   return res.data;
 };
@@ -703,8 +739,22 @@ export interface CandidateLoginPayload {
 export interface CandidateLoginResponse {
   success: boolean;
   message?: string;
-  token: string;
-  candidate: {
+  token?: string;
+  assessment_token?: string;
+  candidate_id?: string;
+  full_name?: string;
+  register_number?: string;
+  email?: string;
+  college?: string;
+  college_id?: number | null;
+  department?: string;
+  department_id?: number | null;
+  section?: string;
+  section_id?: number | null;
+  active_attempt_id?: string | null;
+  last_attempt_state?: string | null;
+  is_active_attempt?: boolean;
+  candidate?: {
     id: string;
     full_name: string;
     register_number: string;
@@ -720,10 +770,18 @@ export interface CandidateLoginResponse {
 
 export const candidateLogin = async (payload: CandidateLoginPayload): Promise<CandidateLoginResponse> => {
   const res = await assessmentApi.post<CandidateLoginResponse>('/login/', payload);
-  if (res.data.token) {
-    sessionStorage.setItem('csl_assessment_token', res.data.token);
-    sessionStorage.setItem('assessment_token', res.data.token);
-    localStorage.setItem('csl_assessment_token', res.data.token);
+  const authToken = res.data.assessment_token || res.data.token;
+  if (authToken) {
+    sessionStorage.setItem('csl_assessment_token', authToken);
+    sessionStorage.setItem('assessment_token', authToken);
+    localStorage.setItem('csl_assessment_token', authToken);
+  }
+  const activeAttemptId = res.data.active_attempt_id || res.data.active_attempt?.id;
+  if (activeAttemptId) {
+    sessionStorage.setItem('csl_attempt_id', activeAttemptId);
+  }
+  if (res.data.candidate_id) {
+    sessionStorage.setItem('csl_candidate_id', res.data.candidate_id);
   }
   return res.data;
 };

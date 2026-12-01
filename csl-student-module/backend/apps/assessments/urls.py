@@ -1,6 +1,8 @@
 from django.urls import path
 from .views import (
     StudentCollegesListView,
+    StudentCollegeDepartmentsListView,
+    StudentDepartmentSectionsListView,
     CandidateEligibleAssessmentsView,
     CandidateRegisterView,
     StudentAttemptRecoveryView,
@@ -48,6 +50,8 @@ urlpatterns = [
     path("proctoring/<uuid:session_id>/end/", ProctoringSessionEndView.as_view(), name="proctoring-session-end"),
 
     path("colleges/", StudentCollegesListView.as_view(), name="student-colleges-list"),
+    path("colleges/<int:college_id>/departments/", StudentCollegeDepartmentsListView.as_view(), name="student-college-departments-list"),
+    path("departments/<int:department_id>/sections/", StudentDepartmentSectionsListView.as_view(), name="student-department-sections-list"),
     path("request-college/", StudentInstitutionRequestView.as_view(), name="student-request-college"),
     path("candidate-assessments/", CandidateEligibleAssessmentsView.as_view(), name="candidate-eligible-assessments"),
     path("register/", CandidateRegisterView.as_view(), name="assessment-register"),

@@ -22,10 +22,18 @@ import {
   bulkDeleteAdminColleges,
   importAdminCollegeCandidates,
   getAdminCollegeDetail,
+  createAdminDepartment,
+  updateAdminDepartment,
+  toggleAdminDepartmentStatus,
+  createAdminCollegeSection,
+  updateAdminCollegeSection,
+  toggleAdminCollegeSectionStatus,
   importAdminCollegeDirectory,
   exportAdvancedStudentData,
   type AdminCollege,
   type AdminCollegeDetail,
+  type AdminDepartment,
+  type AdminCollegeSection,
 } from '../../api/admin';
 
 export function AdminCollegesView() {
@@ -83,6 +91,19 @@ export function AdminCollegesView() {
   const [selectedCollege, setSelectedCollege] = useState<AdminCollege | null>(null);
   const [collegeDetail, setCollegeDetail] = useState<AdminCollegeDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Department -> Section Management state inside College Detail modal
+  const [newDeptName, setNewDeptName] = useState('');
+  const [newDeptCode, setNewDeptCode] = useState('');
+  const [savingHierarchy, setSavingHierarchy] = useState(false);
+  const [hierarchyError, setHierarchyError] = useState('');
+  const [editingDeptId, setEditingDeptId] = useState<number | null>(null);
+  const [editingDeptName, setEditingDeptName] = useState('');
+  const [newSectionByDept, setNewSectionByDept] = useState<Record<number, string>>({});
+  const [editingSectionId, setEditingSectionId] = useState<number | null>(null);
+  const [editingSectionName, setEditingSectionName] = useState('');
+  const [rosterDeptFilter, setRosterDeptFilter] = useState<string>('');
+  const [rosterSectionFilter, setRosterSectionFilter] = useState<string>('');
 
   // Edit Form State
   const [showEditModal, setShowEditModal] = useState(false);
@@ -315,6 +336,13 @@ export function AdminCollegesView() {
 
   const handleOpenDetail = async (college: AdminCollege) => {
     setSelectedCollege(college);
+    setHierarchyError('');
+    setNewDeptName('');
+    setNewDeptCode('');
+    setEditingDeptId(null);
+    setEditingSectionId(null);
+    setRosterDeptFilter('');
+    setRosterSectionFilter('');
     const cached = queryClient.getQueryData<AdminCollegeDetail>(adminKeys.collegeDetail(college.id));
     if (cached) {
       setCollegeDetail(cached);
@@ -333,6 +361,145 @@ export function AdminCollegesView() {
       console.error('Failed to fetch college detail:', err);
     } finally {
       setLoadingDetail(false);
+    }
+  };
+
+  const syncCollegeDetailDepartments = (
+    updater: (depts: AdminDepartment[]) => AdminDepartment[]
+  ) => {
+    setCollegeDetail((prev) => {
+      if (!prev) return prev;
+      const nextDetail: AdminCollegeDetail = {
+        ...prev,
+        departments: updater(prev.departments || []),
+      };
+      queryClient.setQueryData(adminKeys.collegeDetail(prev.id), nextDetail);
+      return nextDetail;
+    });
+  };
+
+  const handleCreateDepartment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!collegeDetail || !newDeptName.trim()) {
+      setHierarchyError('Department name is required.');
+      return;
+    }
+    setHierarchyError('');
+    setSavingHierarchy(true);
+    try {
+      const created = await createAdminDepartment(collegeDetail.id, {
+        name: newDeptName.trim(),
+        code: newDeptCode.trim(),
+      });
+      syncCollegeDetailDepartments((depts) =>
+        [...depts, created].sort((a, b) => a.name.localeCompare(b.name))
+      );
+      setNewDeptName('');
+      setNewDeptCode('');
+    } catch (err: any) {
+      setHierarchyError(formatApiError(err, 'Failed to create department.'));
+    } finally {
+      setSavingHierarchy(false);
+    }
+  };
+
+  const handleSaveDepartmentRename = async (deptId: number) => {
+    if (!editingDeptName.trim()) return;
+    setHierarchyError('');
+    try {
+      const updated = await updateAdminDepartment(deptId, { name: editingDeptName.trim() });
+      syncCollegeDetailDepartments((depts) =>
+        depts
+          .map((d) => (d.id === deptId ? { ...d, ...updated } : d))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      );
+      setEditingDeptId(null);
+      setEditingDeptName('');
+    } catch (err: any) {
+      setHierarchyError(formatApiError(err, 'Failed to rename department.'));
+    }
+  };
+
+  const handleToggleDepartmentStatus = async (dept: AdminDepartment) => {
+    setHierarchyError('');
+    try {
+      const updated = await toggleAdminDepartmentStatus(dept.id);
+      syncCollegeDetailDepartments((depts) =>
+        depts.map((d) => (d.id === dept.id ? { ...d, is_active: updated.is_active } : d))
+      );
+    } catch (err: any) {
+      setHierarchyError(formatApiError(err, 'Failed to update department status.'));
+    }
+  };
+
+  const handleCreateSection = async (deptId: number) => {
+    const rawName = (newSectionByDept[deptId] || '').trim();
+    if (!rawName) {
+      setHierarchyError('Section name is required.');
+      return;
+    }
+    setHierarchyError('');
+    try {
+      const created = await createAdminCollegeSection(deptId, { name: rawName });
+      syncCollegeDetailDepartments((depts) =>
+        depts.map((d) =>
+          d.id === deptId
+            ? {
+                ...d,
+                sections: [...(d.sections || []), created].sort((a, b) => a.name.localeCompare(b.name)),
+                sections_count: (d.sections?.length || 0) + 1,
+              }
+            : d
+        )
+      );
+      setNewSectionByDept((prev) => ({ ...prev, [deptId]: '' }));
+    } catch (err: any) {
+      setHierarchyError(formatApiError(err, 'Failed to add section.'));
+    }
+  };
+
+  const handleSaveSectionRename = async (deptId: number, secId: number) => {
+    if (!editingSectionName.trim()) return;
+    setHierarchyError('');
+    try {
+      const updated = await updateAdminCollegeSection(secId, { name: editingSectionName.trim() });
+      syncCollegeDetailDepartments((depts) =>
+        depts.map((d) =>
+          d.id === deptId
+            ? {
+                ...d,
+                sections: (d.sections || [])
+                  .map((s) => (s.id === secId ? { ...s, ...updated } : s))
+                  .sort((a, b) => a.name.localeCompare(b.name)),
+              }
+            : d
+        )
+      );
+      setEditingSectionId(null);
+      setEditingSectionName('');
+    } catch (err: any) {
+      setHierarchyError(formatApiError(err, 'Failed to rename section.'));
+    }
+  };
+
+  const handleToggleSectionStatus = async (deptId: number, sec: AdminCollegeSection) => {
+    setHierarchyError('');
+    try {
+      const updated = await toggleAdminCollegeSectionStatus(sec.id);
+      syncCollegeDetailDepartments((depts) =>
+        depts.map((d) =>
+          d.id === deptId
+            ? {
+                ...d,
+                sections: (d.sections || []).map((s) =>
+                  s.id === sec.id ? { ...s, is_active: updated.is_active } : s
+                ),
+              }
+            : d
+        )
+      );
+    } catch (err: any) {
+      setHierarchyError(formatApiError(err, 'Failed to toggle section status.'));
     }
   };
 
@@ -1154,6 +1321,222 @@ export function AdminCollegesView() {
                   )}
                 </div>
 
+                {/* Department & Section Management (College -> Department -> Section Hierarchy) */}
+                <div style={{ marginBottom: '24px', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '16px 18px', backgroundColor: '#FFFFFF' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+                    <div>
+                      <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A', margin: 0 }}>
+                        Departments & Sections ({collegeDetail.departments?.length || 0})
+                      </h3>
+                      <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
+                        Configure active departments and class sections selectable during student registration.
+                      </div>
+                    </div>
+                  </div>
+
+                  {hierarchyError && (
+                    <div style={{ padding: '8px 12px', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', borderRadius: '6px', fontSize: '12.5px', marginBottom: '12px' }}>
+                      {hierarchyError}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleCreateDepartment} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' }}>
+                    <input
+                      type="text"
+                      placeholder="New department name (e.g. Computer Science)"
+                      value={newDeptName}
+                      onChange={(e) => setNewDeptName(e.target.value)}
+                      style={{ flex: '2 1 220px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '13px' }}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Code (optional, e.g. CSE)"
+                      value={newDeptCode}
+                      onChange={(e) => setNewDeptCode(e.target.value.toUpperCase())}
+                      style={{ flex: '1 1 110px', maxWidth: '150px', padding: '8px 10px', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '13px' }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingHierarchy || !newDeptName.trim()}
+                      className="csl-btn-primary"
+                      style={{ padding: '8px 14px', fontSize: '12.5px', whiteSpace: 'nowrap' }}
+                    >
+                      {savingHierarchy ? 'Adding...' : '+ Add Department'}
+                    </button>
+                  </form>
+
+                  {collegeDetail.departments && collegeDetail.departments.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      {collegeDetail.departments.map((dept) => (
+                        <div
+                          key={dept.id}
+                          style={{
+                            border: '1px solid #E2E8F0',
+                            borderRadius: '8px',
+                            padding: '12px 14px',
+                            backgroundColor: dept.is_active ? '#F8FAFC' : '#F1F5F9',
+                            opacity: dept.is_active ? 1 : 0.8,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              {editingDeptId === dept.id ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                  <input
+                                    type="text"
+                                    value={editingDeptName}
+                                    onChange={(e) => setEditingDeptName(e.target.value)}
+                                    style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #0D52D6', fontSize: '13px' }}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveDepartmentRename(dept.id)}
+                                    className="csl-btn-primary"
+                                    style={{ padding: '4px 10px', fontSize: '11.5px' }}
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => { setEditingDeptId(null); setEditingDeptName(''); }}
+                                    className="csl-btn-secondary"
+                                    style={{ padding: '4px 8px', fontSize: '11.5px' }}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <span style={{ fontWeight: 700, fontSize: '13.5px', color: '#0F172A' }}>{dept.name}</span>
+                                  {dept.code && (
+                                    <span style={{ fontSize: '11px', fontFamily: tokens.monoFamily, backgroundColor: '#E2E8F0', color: '#334155', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>
+                                      {dept.code}
+                                    </span>
+                                  )}
+                                  <StatusBadge status={dept.is_active ? 'ACTIVE' : 'INACTIVE'} label={dept.is_active ? 'Active' : 'Inactive'} size="sm" dot={false} />
+                                  <span style={{ fontSize: '11.5px', color: '#64748B' }}>
+                                    {dept.candidates_count || 0} student(s)
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', gap: '6px' }}>
+                              <button
+                                type="button"
+                                onClick={() => { setEditingDeptId(dept.id); setEditingDeptName(dept.name); }}
+                                className="csl-btn-secondary"
+                                style={{ padding: '4px 10px', fontSize: '11.5px' }}
+                              >
+                                Rename
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDepartmentStatus(dept)}
+                                style={{
+                                  padding: '4px 10px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 600,
+                                  borderRadius: '6px',
+                                  border: `1px solid ${dept.is_active ? '#FCA5A5' : '#86EFAC'}`,
+                                  backgroundColor: dept.is_active ? '#FEF2F2' : '#DCFCE7',
+                                  color: dept.is_active ? '#B91C1C' : '#15803D',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {dept.is_active ? 'Deactivate' : 'Activate'}
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Sections under this Department */}
+                          <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px dashed #CBD5E1' }}>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', marginBottom: '8px' }}>
+                              <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#475569' }}>Sections:</span>
+                              {(dept.sections || []).length === 0 ? (
+                                <span style={{ fontSize: '11.5px', color: '#94A3B8', fontStyle: 'italic' }}>No sections configured (optional during student registration)</span>
+                              ) : (
+                                (dept.sections || []).map((sec) => (
+                                  <div
+                                    key={sec.id}
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '6px',
+                                      padding: '4px 8px',
+                                      borderRadius: '6px',
+                                      border: `1px solid ${sec.is_active ? '#BFDBFE' : '#CBD5E1'}`,
+                                      backgroundColor: sec.is_active ? '#EFF6FF' : '#E2E8F0',
+                                      fontSize: '12px',
+                                    }}
+                                  >
+                                    {editingSectionId === sec.id ? (
+                                      <>
+                                        <input
+                                          type="text"
+                                          value={editingSectionName}
+                                          onChange={(e) => setEditingSectionName(e.target.value)}
+                                          style={{ width: '70px', padding: '2px 6px', fontSize: '12px', borderRadius: '4px', border: '1px solid #0D52D6' }}
+                                        />
+                                        <button type="button" onClick={() => handleSaveSectionRename(dept.id, sec.id)} style={{ fontSize: '11px', fontWeight: 700, color: '#0D52D6', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>Save</button>
+                                        <button type="button" onClick={() => setEditingSectionId(null)} style={{ fontSize: '11px', color: '#64748B', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>✕</button>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <strong style={{ color: sec.is_active ? '#1E3A8A' : '#64748B', textDecoration: sec.is_active ? 'none' : 'line-through' }}>
+                                          {sec.name}
+                                        </strong>
+                                        <span style={{ fontSize: '10.5px', color: '#64748B' }}>({sec.candidates_count || 0})</span>
+                                        <button
+                                          type="button"
+                                          title="Rename section"
+                                          onClick={() => { setEditingSectionId(sec.id); setEditingSectionName(sec.name); }}
+                                          style={{ fontSize: '11px', color: '#475569', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
+                                        >
+                                          ✎
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title={sec.is_active ? 'Deactivate section' : 'Activate section'}
+                                          onClick={() => handleToggleSectionStatus(dept.id, sec)}
+                                          style={{ fontSize: '11px', fontWeight: 700, color: sec.is_active ? '#DC2626' : '#16A34A', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
+                                        >
+                                          {sec.is_active ? 'Off' : 'On'}
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                ))
+                              )}
+                            </div>
+
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center', maxWidth: '320px' }}>
+                              <input
+                                type="text"
+                                placeholder="Add section (e.g. A)"
+                                value={newSectionByDept[dept.id] || ''}
+                                onChange={(e) => setNewSectionByDept((prev) => ({ ...prev, [dept.id]: e.target.value }))}
+                                style={{ flex: 1, padding: '5px 8px', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '12px' }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleCreateSection(dept.id)}
+                                className="csl-btn-secondary"
+                                style={{ padding: '5px 10px', fontSize: '11.5px', whiteSpace: 'nowrap' }}
+                              >
+                                + Section
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: '12.5px', color: '#94A3B8', fontStyle: 'italic' }}>
+                      No departments configured yet for {collegeDetail.name}. Add departments above to enforce standardized dropdown selection during student registration.
+                    </div>
+                  )}
+                </div>
+
                 {/* Assigned Assessments Section */}
                 <div style={{ marginBottom: '24px' }}>
                   <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A', marginBottom: '10px' }}>
@@ -1184,23 +1567,52 @@ export function AdminCollegesView() {
 
                 {/* Registered Candidates Preview */}
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
                     <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A', margin: 0 }}>
                       Registered Student Roster ({collegeDetail.candidates?.length || 0})
                     </h3>
-                    <button
-                      onClick={() => {
-                        setShowDetailModal(false);
-                        handleOpenImport(selectedCollege);
-                      }}
-                      style={{ fontSize: '12px', color: '#0B2E6F', background: 'none', border: 'none', fontWeight: 700, cursor: 'pointer' }}
-                    >
-                      + Import More Students
-                    </button>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      {(collegeDetail.departments?.length || 0) > 0 && (
+                        <>
+                          <select
+                            aria-label="Filter students by department"
+                            value={rosterDeptFilter}
+                            onChange={(e) => { setRosterDeptFilter(e.target.value); setRosterSectionFilter(''); }}
+                            style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '12px' }}
+                          >
+                            <option value="">All Departments</option>
+                            {(collegeDetail.departments || []).map((d) => (
+                              <option key={d.id} value={String(d.id)}>{d.name}</option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label="Filter students by section"
+                            value={rosterSectionFilter}
+                            onChange={(e) => setRosterSectionFilter(e.target.value)}
+                            disabled={!rosterDeptFilter}
+                            style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '12px' }}
+                          >
+                            <option value="">All Sections</option>
+                            {((collegeDetail.departments || []).find((d) => String(d.id) === rosterDeptFilter)?.sections || []).map((s) => (
+                              <option key={s.id} value={String(s.id)}>{s.name}</option>
+                            ))}
+                          </select>
+                        </>
+                      )}
+                      <button
+                        onClick={() => {
+                          setShowDetailModal(false);
+                          handleOpenImport(selectedCollege);
+                        }}
+                        style={{ fontSize: '12px', color: '#0B2E6F', background: 'none', border: 'none', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        + Import More Students
+                      </button>
+                    </div>
                   </div>
 
                   {collegeDetail.candidates && collegeDetail.candidates.length > 0 ? (
-                    <div style={{ border: '1px solid #E2E8F0', borderRadius: '6px', overflow: 'hidden', maxHeight: '200px', overflowY: 'auto' }}>
+                    <div style={{ border: '1px solid #E2E8F0', borderRadius: '6px', overflow: 'hidden', maxHeight: '220px', overflowY: 'auto' }}>
                       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
                         <thead>
                           <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0' }}>
@@ -1208,16 +1620,24 @@ export function AdminCollegesView() {
                             <th style={{ padding: '8px 12px', fontWeight: 700 }}>Name</th>
                             <th style={{ padding: '8px 12px', fontWeight: 700 }}>Email</th>
                             <th style={{ padding: '8px 12px', fontWeight: 700 }}>Department</th>
+                            <th style={{ padding: '8px 12px', fontWeight: 700 }}>Section</th>
                             <th style={{ padding: '8px 12px', fontWeight: 700 }}>Phone</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {collegeDetail.candidates.map((cand) => (
+                          {collegeDetail.candidates
+                            .filter((cand) => {
+                              if (rosterDeptFilter && String(cand.department_ref_id || '') !== rosterDeptFilter) return false;
+                              if (rosterSectionFilter && String(cand.section_ref_id || '') !== rosterSectionFilter) return false;
+                              return true;
+                            })
+                            .map((cand) => (
                             <tr key={cand.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
                               <td style={{ padding: '8px 12px', fontWeight: 600 }}>{cand.register_number}</td>
                               <td style={{ padding: '8px 12px' }}>{cand.full_name}</td>
                               <td style={{ padding: '8px 12px', color: '#64748B' }}>{cand.email}</td>
-                              <td style={{ padding: '8px 12px' }}>{cand.department}</td>
+                              <td style={{ padding: '8px 12px' }}>{cand.department_name || cand.department}</td>
+                              <td style={{ padding: '8px 12px' }}>{cand.section_name || '—'}</td>
                               <td style={{ padding: '8px 12px' }}>{cand.phone_number || '—'}</td>
                             </tr>
                           ))}

@@ -15,11 +15,13 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 import logging
+from django.conf import settings
 from django.urls import path, include
 from django.http import JsonResponse
 from django.db import connection
 
 from apps.assessments.views import PublicDriveDetailView, ResolveAccessCodeView, StudentCollegesListView
+from .redis_utils import check_redis_connection
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +37,20 @@ def health_check(request):
         db_status = "unhealthy"
         status_code = 503
 
-    return JsonResponse({"status": "ok" if db_status == "healthy" else "error", "database": db_status}, status=status_code)
+    redis_url = getattr(settings, "REDIS_URL", "")
+    if redis_url:
+        _, redis_status = check_redis_connection(redis_url, timeout_seconds=1.5)
+    else:
+        redis_status = "disabled"
+
+    return JsonResponse(
+        {
+            "status": "ok" if db_status == "healthy" else "error",
+            "database": db_status,
+            "redis": redis_status,
+        },
+        status=status_code,
+    )
 
 urlpatterns = [
     path('health/', health_check, name='health-check'),

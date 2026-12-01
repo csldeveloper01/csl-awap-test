@@ -29,3 +29,67 @@ services:
         sync: false
       - key: DJANGO_LOG_LEVEL
         value: "INFO"
+      - key: REDIS_URL
+        sync: false
+      - key: CELERY_BROKER_URL
+        sync: false
+      - key: CELERY_RESULT_BACKEND
+        sync: false
+      # Keep eager execution enabled until the separate Celery worker service is live.
+      - key: CELERY_TASK_ALWAYS_EAGER
+        value: "True"
+
+  # ---------------------------------------------------------------------------
+  # Dedicated Celery Worker Service — choose Configuration A (paid worker) OR
+  # Configuration B (web service with /health/ supervisor) when deploying via Blueprint.
+  # See celery-service/README.md and celery-service/deployment_notes.md.
+  # ---------------------------------------------------------------------------
+  # Configuration A — Render Background Worker (Paid Instance Only)
+  # - type: worker
+  #   name: csl-celery-worker
+  #   runtime: python
+  #   rootDir: csl-student-module/backend
+  #   buildCommand: pip install -r requirements.txt
+  #   startCommand: celery -A config worker --loglevel=info --concurrency=1
+  #   envVars:
+  #     - key: PYTHON_VERSION
+  #       value: 3.12.0
+  #     - key: DJANGO_DEBUG
+  #       value: "False"
+  #     - key: DJANGO_SECRET_KEY
+  #       sync: false
+  #     - key: DATABASE_URL
+  #       sync: false
+  #     - key: REDIS_URL
+  #       sync: false
+  #     - key: CELERY_BROKER_URL
+  #       sync: false
+  #     - key: CELERY_RESULT_BACKEND
+  #       sync: false
+  #     - key: CELERY_TASK_ALWAYS_EAGER
+  #       value: "False"
+
+  # Configuration B — Render Web Service with Managed Worker & /health/
+  # - type: web
+  #   name: csl-celery-web-worker
+  #   runtime: python
+  #   buildCommand: pip install -r csl-student-module/backend/requirements.txt
+  #   startCommand: bash celery-service/start_web_service.sh
+  #   healthCheckPath: /health/
+  #   envVars:
+  #     - key: PYTHON_VERSION
+  #       value: 3.12.0
+  #     - key: DJANGO_DEBUG
+  #       value: "False"
+  #     - key: DJANGO_SECRET_KEY
+  #       sync: false
+  #     - key: DATABASE_URL
+  #       sync: false
+  #     - key: REDIS_URL
+  #       sync: false
+  #     - key: CELERY_BROKER_URL
+  #       sync: false
+  #     - key: CELERY_RESULT_BACKEND
+  #       sync: false
+  #     - key: CELERY_TASK_ALWAYS_EAGER
+  #       value: "False"

@@ -119,7 +119,31 @@ export interface AdminCollege {
   active_attempts_count?: number;
 }
 
+export interface AdminCollegeSection {
+  id: number;
+  department_id: number;
+  name: string;
+  is_active: boolean;
+  candidates_count?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AdminDepartment {
+  id: number;
+  college_id: number;
+  name: string;
+  code?: string;
+  is_active: boolean;
+  sections_count?: number;
+  candidates_count?: number;
+  sections: AdminCollegeSection[];
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface AdminCollegeDetail extends AdminCollege {
+  departments?: AdminDepartment[];
   candidates?: AdminCandidate[];
   assigned_assessments?: {
     id: string;
@@ -254,6 +278,10 @@ export interface AdminCandidate {
   college_code?: string;
   email: string;
   department: string;
+  department_ref_id?: number | null;
+  department_name?: string;
+  section_ref_id?: number | null;
+  section_name?: string;
   year_of_study: string;
   phone_number?: string;
   is_active: boolean;
@@ -554,6 +582,53 @@ export async function mergeAdminCollege(
 
 export async function deleteAdminCollege(id: number): Promise<{ message: string }> {
   const res = await adminApi.delete(`/colleges/${id}/`);
+  return res.data;
+}
+
+export async function getAdminCollegeDepartments(collegeId: number): Promise<AdminDepartment[]> {
+  const res = await adminApi.get<AdminDepartment[]>(`/colleges/${collegeId}/departments/`);
+  return res.data;
+}
+
+export async function createAdminDepartment(
+  collegeId: number,
+  data: { name: string; code?: string; is_active?: boolean }
+): Promise<AdminDepartment> {
+  const res = await adminApi.post<AdminDepartment>(`/colleges/${collegeId}/departments/`, data);
+  return res.data;
+}
+
+export async function updateAdminDepartment(
+  departmentId: number,
+  data: { name?: string; code?: string; is_active?: boolean }
+): Promise<AdminDepartment> {
+  const res = await adminApi.patch<AdminDepartment>(`/college-departments/${departmentId}/`, data);
+  return res.data;
+}
+
+export async function toggleAdminDepartmentStatus(departmentId: number): Promise<AdminDepartment> {
+  const res = await adminApi.post<AdminDepartment>(`/college-departments/${departmentId}/toggle-status/`);
+  return res.data;
+}
+
+export async function createAdminCollegeSection(
+  departmentId: number,
+  data: { name: string; is_active?: boolean }
+): Promise<AdminCollegeSection> {
+  const res = await adminApi.post<AdminCollegeSection>(`/college-departments/${departmentId}/sections/`, data);
+  return res.data;
+}
+
+export async function updateAdminCollegeSection(
+  sectionId: number,
+  data: { name?: string; is_active?: boolean }
+): Promise<AdminCollegeSection> {
+  const res = await adminApi.patch<AdminCollegeSection>(`/college-sections/${sectionId}/`, data);
+  return res.data;
+}
+
+export async function toggleAdminCollegeSectionStatus(sectionId: number): Promise<AdminCollegeSection> {
+  const res = await adminApi.post<AdminCollegeSection>(`/college-sections/${sectionId}/toggle-status/`);
   return res.data;
 }
 

@@ -3,6 +3,8 @@ from django.utils import timezone
 from .models import (
     Candidate,
     College,
+    Department,
+    CollegeSection,
     Assessment,
     AssessmentAttempt,
     AttemptQuestionSnapshot,
@@ -29,6 +31,7 @@ from .models import (
     ProgrammingTestCase,
     CodeSubmission,
     normalize_hex_color,
+    normalize_hierarchy_name,
     default_export_score_thresholds,
 )
 from .question_type_utils import (
@@ -1052,15 +1055,130 @@ class AdminAssessmentDetailSerializer(AdminAssessmentListSerializer):
         return AdminAssessmentAuditLogSerializer(logs, many=True).data
 
 
+class AdminCollegeSectionSerializer(serializers.ModelSerializer):
+    candidates_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CollegeSection
+        fields = [
+            "id",
+            "department_id",
+            "name",
+            "is_active",
+            "candidates_count",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_candidates_count(self, obj):
+        if hasattr(obj, "annotated_candidates_count"):
+            return obj.annotated_candidates_count or 0
+        return obj.candidates.filter(is_simulation=False).count()
+
+
+class AdminCollegeSectionCreateUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CollegeSection
+        fields = ["name", "is_active"]
+
+    def validate_name(self, value):
+        cleaned = " ".join((value or "").strip().split())
+        if not cleaned:
+            raise serializers.ValidationError("Section name cannot be blank.")
+        return cleaned
+
+    def validate(self, attrs):
+        department = self.context.get("department") or (self.instance.department if self.instance else None)
+        name = attrs.get("name", self.instance.name if self.instance else "")
+        if department and name:
+            norm = normalize_hierarchy_name(name)
+            dup_qs = CollegeSection.objects.filter(department=department, normalized_name=norm)
+            if self.instance:
+                dup_qs = dup_qs.exclude(pk=self.instance.pk)
+            if dup_qs.exists():
+                raise serializers.ValidationError(
+                    {"name": f"Section '{name}' already exists in department '{department.name}'."}
+                )
+        return attrs
+
+
+class AdminDepartmentSerializer(serializers.ModelSerializer):
+    sections = serializers.SerializerMethodField()
+    sections_count = serializers.SerializerMethodField()
+    candidates_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Department
+        fields = [
+            "id",
+            "college_id",
+            "name",
+            "code",
+            "is_active",
+            "sections_count",
+            "candidates_count",
+            "sections",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_sections(self, obj):
+        secs = obj.sections.all().order_by("name")
+        return AdminCollegeSectionSerializer(secs, many=True).data
+
+    def get_sections_count(self, obj):
+        if hasattr(obj, "annotated_sections_count"):
+            return obj.annotated_sections_count or 0
+        return obj.sections.count()
+
+    def get_candidates_count(self, obj):
+        if hasattr(obj, "annotated_candidates_count"):
+            return obj.annotated_candidates_count or 0
+        return obj.candidates.filter(is_simulation=False).count()
+
+
+class AdminDepartmentCreateUpdateSerializer(serializers.ModelSerializer):
+    code = serializers.CharField(required=False, allow_blank=True, default="")
+
+    class Meta:
+        model = Department
+        fields = ["name", "code", "is_active"]
+
+    def validate_name(self, value):
+        cleaned = " ".join((value or "").strip().split())
+        if len(cleaned) < 2:
+            raise serializers.ValidationError("Department name must be at least 2 characters.")
+        return cleaned
+
+    def validate(self, attrs):
+        college = self.context.get("college") or (self.instance.college if self.instance else None)
+        name = attrs.get("name", self.instance.name if self.instance else "")
+        if college and name:
+            norm = normalize_hierarchy_name(name)
+            dup_qs = Department.objects.filter(college=college, normalized_name=norm)
+            if self.instance:
+                dup_qs = dup_qs.exclude(pk=self.instance.pk)
+            if dup_qs.exists():
+                raise serializers.ValidationError(
+                    {"name": f"Department '{name}' already exists under {college.name}."}
+                )
+        return attrs
+
+
 class AdminCollegeDetailSerializer(AdminCollegeListSerializer):
     candidates = serializers.SerializerMethodField()
     assigned_assessments = serializers.SerializerMethodField()
+    departments = serializers.SerializerMethodField()
 
     class Meta(AdminCollegeListSerializer.Meta):
-        fields = AdminCollegeListSerializer.Meta.fields + ["candidates", "assigned_assessments"]
+        fields = AdminCollegeListSerializer.Meta.fields + ["departments", "candidates", "assigned_assessments"]
+
+    def get_departments(self, obj):
+        depts = obj.departments.prefetch_related("sections").order_by("name")
+        return AdminDepartmentSerializer(depts, many=True).data
 
     def get_candidates(self, obj):
-        cands = obj.candidates.all().order_by("-created_at")[:50]
+        cands = obj.candidates.select_related("college_ref", "department_ref", "section_ref").all().order_by("-created_at")[:50]
         return AdminCandidateSerializer(cands, many=True).data
 
     def get_assigned_assessments(self, obj):
@@ -1084,6 +1202,8 @@ class AdminCandidateSerializer(serializers.ModelSerializer):
     latest_state = serializers.SerializerMethodField()
     latest_score = serializers.SerializerMethodField()
     college_code = serializers.SerializerMethodField()
+    department_name = serializers.SerializerMethodField()
+    section_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Candidate
@@ -1096,6 +1216,10 @@ class AdminCandidateSerializer(serializers.ModelSerializer):
             "college_code",
             "email",
             "department",
+            "department_ref_id",
+            "department_name",
+            "section_ref_id",
+            "section_name",
             "year_of_study",
             "phone_number",
             "is_active",
@@ -1107,6 +1231,12 @@ class AdminCandidateSerializer(serializers.ModelSerializer):
 
     def get_college_code(self, obj):
         return obj.college_ref.code if obj.college_ref else ""
+
+    def get_department_name(self, obj):
+        return obj.department_ref.name if getattr(obj, "department_ref", None) else (obj.department or "")
+
+    def get_section_name(self, obj):
+        return obj.section_ref.name if getattr(obj, "section_ref", None) else ""
 
     def get_attempts_count(self, obj):
         if hasattr(obj, "_prefetched_attempts"):
@@ -1169,6 +1299,8 @@ class AdminCandidateAttemptItemSerializer(serializers.ModelSerializer):
 class AdminCandidateDetailSerializer(serializers.ModelSerializer):
     attempts = AdminCandidateAttemptItemSerializer(many=True, read_only=True)
     college_code = serializers.SerializerMethodField()
+    department_name = serializers.SerializerMethodField()
+    section_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Candidate
@@ -1181,6 +1313,10 @@ class AdminCandidateDetailSerializer(serializers.ModelSerializer):
             "college_code",
             "email",
             "department",
+            "department_ref_id",
+            "department_name",
+            "section_ref_id",
+            "section_name",
             "year_of_study",
             "phone_number",
             "is_active",
@@ -1192,6 +1328,12 @@ class AdminCandidateDetailSerializer(serializers.ModelSerializer):
 
     def get_college_code(self, obj):
         return obj.college_ref.code if obj.college_ref else ""
+
+    def get_department_name(self, obj):
+        return obj.department_ref.name if getattr(obj, "department_ref", None) else (obj.department or "")
+
+    def get_section_name(self, obj):
+        return obj.section_ref.name if getattr(obj, "section_ref", None) else ""
 
 
 class AdminQuestionSerializer(serializers.ModelSerializer):

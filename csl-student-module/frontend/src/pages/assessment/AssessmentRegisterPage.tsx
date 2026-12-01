@@ -1,35 +1,30 @@
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, useCallback, type FormEvent, type ClipboardEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import {
   registerCandidate,
   candidateLogin,
-  linkCandidateToDrive,
   getStudentColleges,
+  getCollegeDepartments,
+  getDepartmentSections,
   getCandidateAssessments,
   recoverStudentAttempt,
   requestInstitutionAddition,
   resolveAccessCode,
   type RegistrationPayload,
   type CollegeOption,
+  type DepartmentOption,
+  type CollegeSectionOption,
   type CandidateAssessmentItem,
   type RegisterResponse,
 } from '../../api/assessment';
 import cslTypographyLogo from '../../assets/CSL-TYPOGRAPHY.png';
-import backgroundImage from '../../assets/background.png';
-import { DeviceCompatibilityGate } from '../../components/assessment/DeviceCompatibilityGate';
 
 function validateFullName(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return 'Please enter your full name.';
-  }
-  if (trimmed.length < 2) {
-    return 'Full name must be at least 2 characters.';
-  }
-  if (trimmed.length > 50) {
-    return 'Full name cannot exceed 50 characters.';
-  }
+  if (!trimmed) return 'Please enter your full name.';
+  if (trimmed.length < 2) return 'Full name must be at least 2 characters.';
+  if (trimmed.length > 50) return 'Full name cannot exceed 50 characters.';
   if (!/^[A-Za-z]+(?:[ '-][A-Za-z]+)*$/.test(trimmed)) {
     return 'Enter a valid name using letters, spaces, hyphens, or apostrophes.';
   }
@@ -38,15 +33,9 @@ function validateFullName(raw: string): string {
 
 function validateRegisterNumber(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return 'Please enter your register / roll number.';
-  }
-  if (trimmed.length < 2) {
-    return 'Register number must be at least 2 characters.';
-  }
-  if (trimmed.length > 25) {
-    return 'Register number cannot exceed 25 characters.';
-  }
+  if (!trimmed) return 'Please enter your register / roll number.';
+  if (trimmed.length < 2) return 'Register number must be at least 2 characters.';
+  if (trimmed.length > 25) return 'Register number cannot exceed 25 characters.';
   if (!/^[A-Za-z0-9][A-Za-z0-9\s\-_/]*$/.test(trimmed)) {
     return 'Register / roll number must contain only letters, numbers, hyphens, slashes, or spaces.';
   }
@@ -55,30 +44,11 @@ function validateRegisterNumber(raw: string): string {
 
 function validateEmail(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return 'Please enter your college email address.';
-  }
-  if (trimmed.length > 254) {
-    return 'College email cannot exceed 254 characters.';
-  }
-  if (/\s/.test(trimmed)) {
-    return 'College email cannot contain spaces.';
-  }
+  if (!trimmed) return 'Please enter your college email address.';
+  if (trimmed.length > 254) return 'College email cannot exceed 254 characters.';
+  if (/\s/.test(trimmed)) return 'College email cannot contain spaces.';
   const emailPattern = /^[a-zA-Z0-9_\-\.\+]+@[a-zA-Z0-9\-\.]+\.[a-zA-Z0-9\-]+$/;
-  if (!emailPattern.test(trimmed)) {
-    return 'Please enter a valid college email address.';
-  }
-  return '';
-}
-
-function validateDepartment(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return 'Please enter your department / course.';
-  }
-  if (trimmed.length < 2) {
-    return 'Department must be at least 2 characters.';
-  }
+  if (!emailPattern.test(trimmed)) return 'Please enter a valid college email address.';
   return '';
 }
 
@@ -89,19 +59,31 @@ function validateCollege(collegeId?: number, college?: string): string {
   return '';
 }
 
-function validatePhone(raw: string): string {
-  const trimmed = raw.trim();
-  const phoneDigits = trimmed.replace(/\D/g, '');
-  if (!trimmed) {
-    return 'Mobile phone number is mandatory.';
+export function sanitizeIndianMobileInput(raw: string): string {
+  const digits = (raw || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
   }
-  if (phoneDigits.length !== 10) {
-    return 'Please enter a valid 10-digit mobile phone number.';
+  if (digits.length === 12 && digits.startsWith('91') && /^[6-9]/.test(digits[2] || '')) {
+    return digits.slice(2);
+  }
+  return digits.slice(0, 10);
+}
+
+export function validateIndianMobile(raw: string): string {
+  const digits = (raw || '').replace(/\D/g, '');
+  if (!digits) return 'Mobile phone number is mandatory.';
+  if (digits.length !== 10) {
+    return 'Please enter an exact 10-digit Indian mobile number.';
   }
   return '';
 }
 
-function AssessmentRegisterPageContent() {
+interface AssessmentRegisterPageProps {
+  initialStep?: 'register' | 'select_assessment';
+}
+
+export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPageProps = {}) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -111,19 +93,27 @@ function AssessmentRegisterPageContent() {
   const assessmentParam = searchParams.get('assessment') || '';
   const collegeParam = searchParams.get('college') || searchParams.get('institution') || '';
   const collegeIdParam = searchParams.get('college_id') ? Number(searchParams.get('college_id')) : undefined;
+  const tabParam = searchParams.get('tab');
+
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+  useEffect(() => {
+    const handleResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const isDesktop = viewportWidth >= 1024;
+  const isTabletOrLarger = viewportWidth >= 640;
 
   const [driveCode, setDriveCode] = useState(driveParam);
-  const [accessCode, setAccessCode] = useState(codeParam);
+  const [accessCode] = useState(codeParam);
   const [inviteToken, setInviteToken] = useState(tokenParam);
   const [assessmentId] = useState(assessmentParam);
   const [resolvedInfo, setResolvedInfo] = useState<{ name?: string; type?: string; code?: string } | null>(null);
-  const [codeResolutionError, setCodeResolutionError] = useState<string | null>(null);
-  const [manualCodeInput, setManualCodeInput] = useState('');
-  const [resolvingCode, setResolvingCode] = useState(false);
-  const [showCodeSection, setShowCodeSection] = useState(Boolean(codeParam || driveParam));
   const [eightDigitCode, setEightDigitCode] = useState(driveParam || codeParam || '');
 
-  // Registration form state
   const [formData, setFormData] = useState<RegistrationPayload>({
     full_name: '',
     register_number: '',
@@ -131,28 +121,56 @@ function AssessmentRegisterPageContent() {
     college_id: collegeIdParam,
     email: '',
     department: '',
+    department_id: undefined,
+    section_id: undefined,
     year_of_study: '3rd Year',
     phone_number: '',
   });
 
+  // Colleges -> Departments -> Sections Hierarchy State
   const [colleges, setColleges] = useState<CollegeOption[]>([]);
   const [collegesLoading, setCollegesLoading] = useState<boolean>(true);
+  const [collegeSearch, setCollegeSearch] = useState('');
+  const [isCollegeDropdownOpen, setIsCollegeDropdownOpen] = useState(false);
+
+  const [departments, setDepartments] = useState<DepartmentOption[]>([]);
+  const [departmentsLoading, setDepartmentsLoading] = useState<boolean>(false);
+  const [departmentsError, setDepartmentsError] = useState<string>('');
+
+  const [sections, setSections] = useState<CollegeSectionOption[]>([]);
+  const [sectionsLoading, setSectionsLoading] = useState<boolean>(false);
+  const [sectionsError, setSectionsError] = useState<string>('');
+
   const [error, setError] = useState<string>('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState<boolean>(false);
 
-  // Flow steps: 'register' | 'select_assessment' | 'resume_attempt' | 'already_completed' | 'recover' | 'login'
-  const [step, setStep] = useState<'register' | 'select_assessment' | 'resume_attempt' | 'already_completed' | 'recover' | 'login'>('register');
+  const resolvedInitialStep: 'register' | 'login' | 'recover' | 'select_assessment' | 'resume_attempt' | 'already_completed' =
+    initialStep === 'select_assessment'
+      ? 'select_assessment'
+      : tabParam === 'login'
+        ? 'login'
+        : tabParam === 'recover'
+          ? 'recover'
+          : 'register';
+
+  const [step, setStep] = useState<
+    'register' | 'select_assessment' | 'resume_attempt' | 'already_completed' | 'recover' | 'login'
+  >(resolvedInitialStep);
+
+  // Returning Candidate Sign In State
+  const [loginRegNumber, setLoginRegNumber] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginLoading, setLoginLoading] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  // Recover Session State
   const [recoveryRegNumber, setRecoveryRegNumber] = useState('');
   const [recoveryVerification, setRecoveryVerification] = useState('');
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const [recoveryError, setRecoveryError] = useState('');
 
-  // Returning Candidate Login State
-  const [loginRegNumber, setLoginRegNumber] = useState('');
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginLoading, setLoginLoading] = useState(false);
-  const [loginError, setLoginError] = useState('');
+  // Post-auth Assessment List / Resume State
   const [resumableAttempt, setResumableAttempt] = useState<RegisterResponse | null>(null);
   const [candidateInfo, setCandidateInfo] = useState<{
     id: string;
@@ -160,23 +178,14 @@ function AssessmentRegisterPageContent() {
     register_number: string;
     college: string;
     department: string;
+    section?: string;
     year_of_study: string;
   } | null>(null);
   const [candidateAssessments, setCandidateAssessments] = useState<CandidateAssessmentItem[]>([]);
   const [loadingAssessments, setLoadingAssessments] = useState<boolean>(false);
 
-  // Searchable College Selection & Institution Request (Requirement 3)
-  const [collegeSearch, setCollegeSearch] = useState('');
-  const [isCollegeDropdownOpen, setIsCollegeDropdownOpen] = useState(false);
+  // Institution Addition Request Modal
   const [showRequestCollegeModal, setShowRequestCollegeModal] = useState(false);
-  // Existing Account / Fast Link Mode
-  const [regMode, setRegMode] = useState<'new' | 'existing'>('new');
-  const [existingRollNo, setExistingRollNo] = useState('');
-  const [existingVerification, setExistingVerification] = useState('');
-  const [linkingExisting, setLinkingExisting] = useState(false);
-  const [linkExistingError, setLinkExistingError] = useState('');
-  const [linkExistingSuccess, setLinkExistingSuccess] = useState('');
-
   const [requestCollegeForm, setRequestCollegeForm] = useState({
     institution_name: '',
     city: '',
@@ -186,49 +195,110 @@ function AssessmentRegisterPageContent() {
   const [collegeRequestSuccess, setCollegeRequestSuccess] = useState('');
   const [collegeRequestError, setCollegeRequestError] = useState('');
 
-  // Resolve initial Drive or Access Code from query params
   useEffect(() => {
-    const initialCode = codeParam || driveParam;
-    if (initialCode) {
-      setResolvingCode(true);
-      resolveAccessCode(initialCode)
-        .then((res: any) => {
-          if (res.valid || res.type) {
-            setResolvedInfo({
-              name: res.name || res.title || res.drive_name || res.assessment_title,
-              type: res.type,
-              code: res.code || res.drive_code || res.assessment_code,
-            });
-            if (res.type === 'DRIVE' || res.type === 'DRIVE_INVITATION') {
-              setDriveCode(res.drive?.code || res.drive_code || res.code);
-              if (res.eight_digit_code) {
-                setEightDigitCode(res.eight_digit_code);
-              }
-            }
-            if (res.invite_token) {
-              setInviteToken(res.invite_token);
-            }
-            // Auto-select college if target has exactly 1 eligible college
-            if (res.eligible_colleges && res.eligible_colleges.length === 1) {
-              const single = res.eligible_colleges[0];
-              setFormData((prev) => ({
-                ...prev,
-                college_id: single.id,
-                college: single.name,
-              }));
-            }
-          }
+    if (initialStep === 'select_assessment') {
+      setStep('select_assessment');
+    }
+  }, [initialStep]);
+
+  // Hydrate /assessment/select directly on page refresh if token exists
+  const loadEligibleAssessments = useCallback(
+    async (overrideDriveCode?: string) => {
+      setLoadingAssessments(true);
+      try {
+        const activeCode =
+          overrideDriveCode !== undefined
+            ? overrideDriveCode
+            : eightDigitCode.trim() || driveCode.trim() || undefined;
+        const resp = await getCandidateAssessments(activeCode || undefined);
+        setCandidateInfo(resp.candidate);
+        setCandidateAssessments(resp.assessments);
+
+        const openAssessments = resp.assessments.filter((a) => a.user_can_attempt);
+        if (resp.assessments.length === 1 && openAssessments.length === 1 && step !== 'select_assessment') {
+          const single = openAssessments[0];
+          sessionStorage.setItem('csl_assessment_id', single.id);
+          navigate(`/assessment/instructions?assessment=${single.id}`);
+          return;
+        }
+
+        setStep('select_assessment');
+        navigate('/assessment/select');
+      } catch (err: unknown) {
+        if (axios.isAxiosError(err) && err.response?.status === 401) {
+          navigate('/assessment/register', { replace: true });
+          setStep('register');
+        } else {
+          navigate('/assessment/instructions');
+        }
+      } finally {
+        setLoadingAssessments(false);
+      }
+    },
+    [driveCode, eightDigitCode, navigate, step]
+  );
+
+  useEffect(() => {
+    if (step === 'select_assessment' && candidateAssessments.length === 0 && !loadingAssessments) {
+      const token =
+        sessionStorage.getItem('csl_assessment_token') ||
+        localStorage.getItem('csl_assessment_token');
+      if (!token) {
+        navigate('/assessment/register', { replace: true });
+        setStep('register');
+        return;
+      }
+      setLoadingAssessments(true);
+      getCandidateAssessments()
+        .then((resp) => {
+          setCandidateInfo(resp.candidate);
+          setCandidateAssessments(resp.assessments);
         })
         .catch(() => {
-          setCodeResolutionError('Invalid or expired access code.');
+          navigate('/assessment/register', { replace: true });
+          setStep('register');
         })
-        .finally(() => {
-          setResolvingCode(false);
-        });
+        .finally(() => setLoadingAssessments(false));
     }
+  }, [step, candidateAssessments.length, loadingAssessments, navigate]);
+
+  // Resolve initial Drive or Access Code if launched via URL query param
+  useEffect(() => {
+    const initialCode = codeParam || driveParam;
+    if (!initialCode) return;
+    resolveAccessCode(initialCode)
+      .then((res: any) => {
+        if (res.valid || res.type) {
+          setResolvedInfo({
+            name: res.name || res.title || res.drive_name || res.assessment_title,
+            type: res.type,
+            code: res.code || res.drive_code || res.assessment_code,
+          });
+          if (res.type === 'DRIVE' || res.type === 'DRIVE_INVITATION') {
+            setDriveCode(res.drive?.code || res.drive_code || res.code);
+            if (res.eight_digit_code) {
+              setEightDigitCode(res.eight_digit_code);
+            }
+          }
+          if (res.invite_token) {
+            setInviteToken(res.invite_token);
+          }
+          if (res.eligible_colleges && res.eligible_colleges.length === 1) {
+            const single = res.eligible_colleges[0];
+            setFormData((prev) => ({
+              ...prev,
+              college_id: single.id,
+              college: single.name,
+            }));
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore silent invalid query param
+      });
   }, [codeParam, driveParam]);
 
-  // Fetch active colleges on mount
+  // Fetch active colleges
   useEffect(() => {
     let isMounted = true;
     setCollegesLoading(true);
@@ -236,13 +306,11 @@ function AssessmentRegisterPageContent() {
     getStudentColleges(targetCode ? { drive_code: targetCode } : undefined)
       .then((data) => {
         if (!isMounted) return;
-        const list = Array.isArray(data) ? data : ((data as any)?.results || (data as any)?.colleges || []);
+        const list = Array.isArray(data) ? data : [];
         setColleges(list);
 
-        // Resolve prefilled college from params or current state
         const prefillId = collegeIdParam || formData.college_id;
         const prefillName = collegeParam || formData.college;
-
         if (prefillId) {
           const matched = list.find((c: CollegeOption) => c.id === prefillId);
           if (matched) {
@@ -273,6 +341,76 @@ function AssessmentRegisterPageContent() {
     };
   }, [codeParam, driveParam]);
 
+  // Dependent Department Dropdown: Load whenever college_id changes
+  useEffect(() => {
+    let active = true;
+    if (!formData.college_id) {
+      setDepartments([]);
+      setSections([]);
+      setDepartmentsError('');
+      setSectionsError('');
+      return;
+    }
+    setDepartmentsLoading(true);
+    setDepartmentsError('');
+    setDepartments([]);
+    setSections([]);
+    getCollegeDepartments(formData.college_id)
+      .then((list) => {
+        if (!active) return;
+        setDepartments(list);
+      })
+      .catch(() => {
+        if (!active) return;
+        setDepartments([]);
+        setDepartmentsError('Could not load departments for the selected institution.');
+      })
+      .finally(() => {
+        if (active) setDepartmentsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [formData.college_id]);
+
+  // Dependent Section Dropdown: Load whenever department_id changes
+  useEffect(() => {
+    let active = true;
+    if (!formData.department_id) {
+      setSections([]);
+      setSectionsError('');
+      return;
+    }
+    setSectionsLoading(true);
+    setSectionsError('');
+    setSections([]);
+    getDepartmentSections(formData.department_id)
+      .then((list) => {
+        if (!active) return;
+        setSections(list);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSections([]);
+        setSectionsError('Could not load sections for the selected department.');
+      })
+      .finally(() => {
+        if (active) setSectionsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [formData.department_id]);
+
+  const clearFieldError = (name: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[name]) return prev;
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  };
+
   const handleBlur = (field: keyof RegistrationPayload | 'college_id') => {
     let err = '';
     switch (field) {
@@ -289,49 +427,66 @@ function AssessmentRegisterPageContent() {
       case 'email':
         err = validateEmail(formData.email);
         break;
+      case 'department_id':
       case 'department':
-        err = validateDepartment(formData.department);
+        if (departments.length > 0 && !formData.department_id) {
+          err = 'Please select your department / course.';
+        } else if (departments.length === 0 && (!formData.department || formData.department.trim().length < 2)) {
+          err = 'Please enter your department / course.';
+        }
+        break;
+      case 'section_id':
+        if (sections.length > 0 && !formData.section_id) {
+          err = 'Please select your section.';
+        }
         break;
       case 'phone_number':
-        err = validatePhone(formData.phone_number);
+        err = validateIndianMobile(formData.phone_number);
         break;
     }
-
     setFieldErrors((prev) => {
       const next = { ...prev };
-      if (err) {
-        next[field] = err;
-      } else {
-        delete next[field];
-      }
+      if (err) next[field] = err;
+      else delete next[field];
       return next;
     });
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    if (name === 'college_id') {
-      const colId = Number(value);
-      const selected = colleges.find((c) => c.id === colId);
+    if (name === 'phone_number') {
+      const cleaned = sanitizeIndianMobileInput(value);
+      setFormData((prev) => ({ ...prev, phone_number: cleaned }));
+    } else if (name === 'department_id') {
+      const deptId = value ? Number(value) : undefined;
+      const matchedDept = departments.find((d) => d.id === deptId);
       setFormData((prev) => ({
         ...prev,
-        college_id: colId,
-        college: selected ? selected.name : '',
+        department_id: deptId,
+        department: matchedDept ? matchedDept.name : '',
+        section_id: undefined,
       }));
+      clearFieldError('department_id');
+      clearFieldError('department');
+      clearFieldError('section_id');
+    } else if (name === 'section_id') {
+      const secId = value ? Number(value) : undefined;
+      setFormData((prev) => ({ ...prev, section_id: secId }));
+      clearFieldError('section_id');
     } else {
       setFormData((prev) => ({ ...prev, [name]: value }));
     }
 
-    if (fieldErrors[name]) {
-      setFieldErrors((prev) => {
-        const next = { ...prev };
-        delete next[name];
-        return next;
-      });
-    }
-    if (error) {
-      setError('');
-    }
+    clearFieldError(name);
+    if (error) setError('');
+  };
+
+  const handlePhonePaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    const pasted = e.clipboardData.getData('text');
+    const cleaned = sanitizeIndianMobileInput(pasted);
+    setFormData((prev) => ({ ...prev, phone_number: cleaned }));
+    clearFieldError('phone_number');
   };
 
   const handleSelectCollege = (col: CollegeOption) => {
@@ -339,15 +494,17 @@ function AssessmentRegisterPageContent() {
       ...prev,
       college_id: col.id,
       college: col.name,
+      department_id: undefined,
+      department: '',
+      section_id: undefined,
     }));
     setCollegeSearch('');
     setIsCollegeDropdownOpen(false);
-    setFieldErrors((prev) => {
-      const next = { ...prev };
-      delete next.college_id;
-      delete next.college;
-      return next;
-    });
+    clearFieldError('college_id');
+    clearFieldError('college');
+    clearFieldError('department_id');
+    clearFieldError('department');
+    clearFieldError('section_id');
   };
 
   const handleClearCollege = () => {
@@ -355,7 +512,12 @@ function AssessmentRegisterPageContent() {
       ...prev,
       college_id: undefined,
       college: '',
+      department_id: undefined,
+      department: '',
+      section_id: undefined,
     }));
+    setDepartments([]);
+    setSections([]);
     setCollegeSearch('');
   };
 
@@ -383,77 +545,9 @@ function AssessmentRegisterPageContent() {
     }
   };
 
-  const handleFetchAssessments = async (overrideDriveCode?: string) => {
-    setLoadingAssessments(true);
-    try {
-      const activeCode = overrideDriveCode !== undefined ? overrideDriveCode : (eightDigitCode.trim() || driveCode.trim() || undefined);
-      const resp = await getCandidateAssessments(activeCode || undefined);
-      setCandidateInfo(resp.candidate);
-      setCandidateAssessments(resp.assessments);
-
-      // If exactly 1 assessment is open and ready for attempt, proceed directly
-      const openAssessments = resp.assessments.filter((a) => a.user_can_attempt);
-      if (resp.assessments.length === 1 && openAssessments.length === 1) {
-        const single = openAssessments[0];
-        sessionStorage.setItem('csl_assessment_id', single.id);
-        navigate('/assessment/instructions');
-        return;
-      }
-
-      setStep('select_assessment');
-    } catch (err: unknown) {
-      console.error('Failed to load candidate assessments:', err);
-      // Fallback to instructions
-      navigate('/assessment/instructions');
-    } finally {
-      setLoadingAssessments(false);
-    }
-  };
-
-  const handleVerifyManualCode = async () => {
-    if (!manualCodeInput.trim()) return;
-    setResolvingCode(true);
-    setCodeResolutionError(null);
-    try {
-      const res = await resolveAccessCode(manualCodeInput.trim());
-      if (res.valid || res.type) {
-        setResolvedInfo({
-          name: res.name || res.title || res.drive_name || res.assessment_title,
-          type: res.type,
-          code: res.code || res.drive_code || res.assessment_code,
-        });
-        setAccessCode((res.code || res.assessment_code || res.drive_code) || '');
-        if (res.type === 'DRIVE' || res.type === 'DRIVE_INVITATION') {
-          setDriveCode((res.drive?.code || res.drive_code || res.code) || '');
-          if (res.eight_digit_code) {
-            setEightDigitCode(res.eight_digit_code);
-          }
-        }
-        if (res.invite_token) {
-          setInviteToken(res.invite_token);
-        }
-        if (res.eligible_colleges && res.eligible_colleges.length === 1) {
-          const single = res.eligible_colleges[0];
-          setFormData((prev) => ({
-            ...prev,
-            college_id: single.id,
-            college: single.name,
-          }));
-        }
-      } else {
-        setCodeResolutionError('The access code is not active or has reached maximum usage.');
-      }
-    } catch {
-      setCodeResolutionError('Could not verify access code. Please check and try again.');
-    } finally {
-      setResolvingCode(false);
-    }
-  };
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (loading) return;
-
     setError('');
 
     const errors: Record<string, string> = {};
@@ -469,10 +563,19 @@ function AssessmentRegisterPageContent() {
     const emailErr = validateEmail(formData.email);
     if (emailErr) errors.email = emailErr;
 
-    const deptErr = validateDepartment(formData.department);
-    if (deptErr) errors.department = deptErr;
+    if (departments.length > 0) {
+      if (!formData.department_id) {
+        errors.department_id = 'Please select your department / course.';
+      }
+    } else if (!formData.department || formData.department.trim().length < 2) {
+      errors.department = 'Please enter your department / course.';
+    }
 
-    const phoneErr = validatePhone(formData.phone_number);
+    if (sections.length > 0 && !formData.section_id) {
+      errors.section_id = 'Please select your section.';
+    }
+
+    const phoneErr = validateIndianMobile(formData.phone_number);
     if (phoneErr) errors.phone_number = phoneErr;
 
     if (Object.keys(errors).length > 0) {
@@ -483,9 +586,8 @@ function AssessmentRegisterPageContent() {
     setFieldErrors({});
     setLoading(true);
 
-    // Drive code is optional: validate format only if entered
     if (eightDigitCode.trim() && eightDigitCode.trim().length < 4) {
-      setError('Please enter a valid Drive or event access code, or leave it blank for open assessments.');
+      setError('Please enter a valid Drive or Event Access Code, or leave it blank for open assessments.');
       setLoading(false);
       return;
     }
@@ -496,10 +598,12 @@ function AssessmentRegisterPageContent() {
       college: formData.college ? formData.college.trim() : '',
       college_id: formData.college_id,
       email: formData.email.trim(),
-      department: formData.department.trim(),
+      department: (formData.department || '').trim(),
+      department_id: formData.department_id,
+      section_id: formData.section_id,
       year_of_study: formData.year_of_study,
-      phone_number: formData.phone_number.trim(),
-      drive_code: (eightDigitCode.trim() || driveCode.trim() || undefined),
+      phone_number: sanitizeIndianMobileInput(formData.phone_number),
+      drive_code: eightDigitCode.trim() || driveCode.trim() || undefined,
       access_code: accessCode || undefined,
       invite_token: inviteToken || undefined,
       assessment_id: assessmentId || undefined,
@@ -518,8 +622,7 @@ function AssessmentRegisterPageContent() {
         return;
       }
 
-      // Fetch candidate's assigned assessments
-      await handleFetchAssessments((eightDigitCode.trim() || driveCode.trim()) || undefined);
+      await loadEligibleAssessments((eightDigitCode.trim() || driveCode.trim()) || undefined);
     } catch (err: unknown) {
       if (axios.isAxiosError(err) && err.response) {
         const data = err.response.data;
@@ -527,9 +630,9 @@ function AssessmentRegisterPageContent() {
           const newFieldErrors: Record<string, string> = {};
           let generalMsg = '';
           for (const key of Object.keys(data)) {
-            const val = data[key];
-            const msg = Array.isArray(val) ? val[0] : String(val);
-            if (key in formData || key === 'college_id') {
+            const val = (data as Record<string, unknown>)[key];
+            const msg = Array.isArray(val) ? String(val[0]) : String(val);
+            if (key in formData || ['college_id', 'department_id', 'section_id'].includes(key)) {
               newFieldErrors[key] = msg;
             } else {
               generalMsg = msg;
@@ -548,34 +651,36 @@ function AssessmentRegisterPageContent() {
     }
   };
 
-  const handleFastLinkExisting = async (e: FormEvent) => {
+  const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    setLinkExistingError('');
-    setLinkExistingSuccess('');
-    if (!existingRollNo.trim() || !existingVerification.trim()) {
-      setLinkExistingError('Both your Register Number and Verification Factor (Email or Mobile Phone) are required.');
+    setLoginError('');
+    if (!loginRegNumber.trim() || !loginEmail.trim()) {
+      setLoginError('Both your Register / Roll Number and College Email are required.');
       return;
     }
-    const targetCode = driveCode || manualCodeInput || accessCode;
-    if (!targetCode && !inviteToken) {
-      setLinkExistingError('A valid Drive Code, Access Code, or Invite Link is required to link.');
-      return;
-    }
-    setLinkingExisting(true);
+    setLoginLoading(true);
     try {
-      const res = await linkCandidateToDrive({
-        drive_code: driveCode || manualCodeInput || undefined,
-        access_code: accessCode || manualCodeInput || undefined,
-        invite_token: inviteToken || undefined,
-        register_number: existingRollNo.trim(),
-        verification_factor: existingVerification.trim(),
+      const res = await candidateLogin({
+        register_number: loginRegNumber.trim(),
+        email: loginEmail.trim(),
+        drive_code: driveParam || undefined,
+        assessment_id: assessmentParam || undefined,
       });
-      setLinkExistingSuccess(res.message);
-      await handleFetchAssessments();
+      const activeId = res.active_attempt_id || res.active_attempt?.id;
+      if (activeId) {
+        sessionStorage.setItem('csl_attempt_id', activeId);
+        navigate(`/assessment/exam/${activeId}`);
+        return;
+      }
+      await loadEligibleAssessments(driveParam || undefined);
     } catch (err: any) {
-      setLinkExistingError(err?.response?.data?.detail || 'Unable to link account. Please verify your credentials or register as a new student.');
+      const msg =
+        err?.response?.data?.detail ||
+        err?.response?.data?.error ||
+        'Authentication failed. Please verify your Register Number and Email, or complete new registration.';
+      setLoginError(msg);
     } finally {
-      setLinkingExisting(false);
+      setLoginLoading(false);
     }
   };
 
@@ -592,12 +697,16 @@ function AssessmentRegisterPageContent() {
         register_number: recoveryRegNumber.trim(),
         verification_factor: recoveryVerification.trim(),
       });
-      sessionStorage.setItem('csl_assessment_token', res.token);
-      localStorage.setItem('csl_assessment_token', res.token);
-      sessionStorage.setItem('csl_attempt_id', res.attempt_id);
-      navigate(`/assessment/exam?attempt_id=${res.attempt_id}`);
+      if (!res.attempt_id) {
+        setRecoveryError('Recovered session did not include a valid attempt identifier.');
+        return;
+      }
+      navigate(`/assessment/exam/${res.attempt_id}`);
     } catch (err: any) {
-      const msg = err?.response?.data?.error || err?.response?.data?.detail || 'Recovery failed. Please check your credentials or contact the assessment proctor.';
+      const msg =
+        err?.response?.data?.detail ||
+        err?.response?.data?.error ||
+        'Recovery failed. Please check your credentials or contact the assessment proctor.';
       setRecoveryError(msg);
     } finally {
       setRecoveryLoading(false);
@@ -606,520 +715,126 @@ function AssessmentRegisterPageContent() {
 
   const handleSelectAssessment = (assessment: CandidateAssessmentItem) => {
     sessionStorage.setItem('csl_assessment_id', assessment.id);
-    navigate('/assessment/instructions');
+    navigate(`/assessment/instructions?assessment=${assessment.id}`);
   };
 
-  const handleLoginSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setLoginError('');
-    if (!loginRegNumber.trim() || !loginEmail.trim()) {
-      setLoginError('Both your Register / Roll Number and College Email are required.');
-      return;
-    }
-    setLoginLoading(true);
-    try {
-      const res = await candidateLogin({
-        register_number: loginRegNumber.trim(),
-        email: loginEmail.trim(),
-        drive_code: driveParam || undefined,
-        assessment_id: assessmentParam || undefined,
-      });
-      if (res.active_attempt) {
-        sessionStorage.setItem('csl_attempt_id', res.active_attempt.id);
-      }
-      navigate('/assessment/instructions');
-    } catch (err: any) {
-      const msg =
-        err?.response?.data?.detail ||
-        err?.response?.data?.error ||
-        'Authentication failed. Please verify your Register Number and Email, or complete new registration.';
-      setLoginError(msg);
-    } finally {
-      setLoginLoading(false);
-    }
+  // Consistent Input & Select Styles (Fixed Height 44px across all fields)
+  const getInputStyle = (hasError?: boolean): React.CSSProperties => ({
+    width: '100%',
+    height: '44px',
+    padding: '0 12px',
+    borderRadius: '10px',
+    border: hasError ? '1.5px solid #DC2626' : '1px solid #CBD5E1',
+    fontSize: '13.5px',
+    color: '#0F172A',
+    backgroundColor: '#FFFFFF',
+    boxSizing: 'border-box',
+    outlineColor: '#0D52D6',
+    lineHeight: '42px',
+  });
+
+  const labelStyle: React.CSSProperties = {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    fontSize: '12px',
+    fontWeight: 700,
+    color: '#334155',
+    marginBottom: '6px',
+    minHeight: '18px',
+  };
+
+  const fieldErrStyle: React.CSSProperties = {
+    color: '#DC2626',
+    fontSize: '11.5px',
+    marginTop: '4px',
+    display: 'block',
+    lineHeight: 1.35,
+  };
+
+  const sectionTitleStyle: React.CSSProperties = {
+    fontSize: '11.5px',
+    fontWeight: 800,
+    textTransform: 'uppercase',
+    letterSpacing: '0.06em',
+    color: '#0D52D6',
+    margin: '4px 0 10px 0',
+    paddingBottom: '6px',
+    borderBottom: '1px solid #E2E8F0',
   };
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // RETURNING CANDIDATE QUICK LOGIN VIEW
-  // ─────────────────────────────────────────────────────────────────────────────
-  if (step === 'login') {
-    return (
-      <div
-        style={{
-          width: '100%',
-          minHeight: '100vh',
-          backgroundImage: `url(${backgroundImage})`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'center',
-          backgroundRepeat: 'no-repeat',
-          display: 'flex',
-          justifyContent: 'flex-end',
-          alignItems: 'center',
-          boxSizing: 'border-box',
-          padding: '24px 16px',
-          fontFamily: "'Manrope', 'Plus Jakarta Sans', system-ui, sans-serif",
-        }}
-      >
-        <div
-          style={{
-            maxWidth: '500px',
-            width: '100%',
-            backgroundColor: 'rgba(255, 255, 255, 0.96)',
-            backdropFilter: 'blur(12px)',
-            WebkitBackdropFilter: 'blur(12px)',
-            borderRadius: '20px',
-            boxShadow: '0 25px 60px -15px rgba(11, 46, 111, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.85)',
-            padding: '36px 36px 32px',
-            margin: '16px 48px',
-            boxSizing: 'border-box',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '20px' }}>
-            <img src={cslTypographyLogo} alt="Creator Space Lab" style={{ height: '36px', width: 'auto' }} />
-          </div>
-
-          <div style={{ textAlign: 'center', marginBottom: '22px' }}>
-            <span
-              style={{
-                display: 'inline-block',
-                padding: '4px 12px',
-                borderRadius: '9999px',
-                backgroundColor: 'rgba(20, 85, 184, 0.08)',
-                color: '#1455B8',
-                fontSize: '11px',
-                fontWeight: 800,
-                letterSpacing: '0.05em',
-                textTransform: 'uppercase',
-                marginBottom: '8px',
-              }}
-            >
-              Returning Candidate
-            </span>
-            <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 6px 0' }}>
-              Sign In to Your Assessment
-            </h2>
-            <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>
-              Enter your registered credentials to resume or start your eligible examination session.
-            </p>
-          </div>
-
-          {loginError && (
-            <div
-              style={{
-                backgroundColor: '#FEF2F2',
-                border: '1px solid #FECACA',
-                color: '#991B1B',
-                padding: '12px 14px',
-                borderRadius: '8px',
-                fontSize: '13px',
-                lineHeight: 1.5,
-                marginBottom: '16px',
-              }}
-            >
-              <strong>Notice:</strong> {loginError}
-            </div>
-          )}
-
-          <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#0F172A', marginBottom: '6px' }}>
-                Register / Roll Number *
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. CB.EN.U4CSE21001"
-                value={loginRegNumber}
-                onChange={(e) => setLoginRegNumber(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid #CBD5E1',
-                  fontSize: '14px',
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#0F172A', marginBottom: '6px' }}>
-                Registered College Email *
-              </label>
-              <input
-                type="email"
-                placeholder="e.g. student@college.edu"
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid #CBD5E1',
-                  fontSize: '14px',
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={loginLoading}
-              style={{
-                width: '100%',
-                padding: '12px',
-                backgroundColor: loginLoading ? '#94A3B8' : '#0052CC',
-                color: '#FFFFFF',
-                border: 'none',
-                borderRadius: '10px',
-                fontSize: '14px',
-                fontWeight: 700,
-                cursor: loginLoading ? 'not-allowed' : 'pointer',
-                marginTop: '6px',
-              }}
-            >
-              {loginLoading ? 'Verifying Credentials...' : 'Sign In & Access Assessment →'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setLoginError('');
-                setStep('register');
-              }}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#64748B',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                marginTop: '4px',
-              }}
-            >
-              ← Back to New Candidate Registration
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────────
-  // PHASE 2.1 STUDENT EMERGENCY RECOVERY VIEW (WORKSTREAM 4)
-  // ─────────────────────────────────────────────────────────────────────────────
-  if (step === 'recover') {
-    return (
-      <div
-        style={{
-          width: '100%',
-          minHeight: '100vh',
-          backgroundImage: `url(${backgroundImage})`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'center',
-          backgroundRepeat: 'no-repeat',
-          display: 'flex',
-          justifyContent: 'flex-end',
-          alignItems: 'center',
-          boxSizing: 'border-box',
-          padding: '24px 16px',
-          fontFamily: "'Manrope', 'Plus Jakarta Sans', system-ui, sans-serif",
-        }}
-      >
-        <div
-          style={{
-            maxWidth: '500px',
-            width: '100%',
-            backgroundColor: 'rgba(255, 255, 255, 0.96)',
-            backdropFilter: 'blur(12px)',
-            WebkitBackdropFilter: 'blur(12px)',
-            borderRadius: '20px',
-            boxShadow: '0 25px 60px -15px rgba(11, 46, 111, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.85)',
-            padding: '36px 36px 32px',
-            margin: '16px 48px',
-            boxSizing: 'border-box',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', marginBottom: '20px' }}>
-            <img src={cslTypographyLogo} alt="CSL Creator Space Lab" style={{ height: '30px', width: 'auto', objectFit: 'contain' }} />
-          </div>
-
-          <div style={{ marginBottom: '14px' }}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                backgroundColor: '#FEF3C7',
-                border: '1px solid #FCD34D',
-                color: '#92400E',
-                padding: '4px 12px',
-                borderRadius: '12px',
-                fontSize: '11.5px',
-                fontWeight: 800,
-                letterSpacing: '0.04em',
-                textTransform: 'uppercase',
-              }}
-            >
-              Emergency Session Recovery
-            </span>
-          </div>
-
-          <h2 style={{ fontSize: '22px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 8px 0' }}>
-            Recover In-Flight Attempt
-          </h2>
-          <p style={{ fontSize: '13px', color: '#475569', lineHeight: 1.5, margin: '0 0 20px 0' }}>
-            If your exam was interrupted by network loss, power outage, or accidental closure, verify your identity to restore your active attempt and saved answers.
-          </p>
-
-          {recoveryError && (
-            <div
-              style={{
-                backgroundColor: '#FEE2E2',
-                border: '1px solid #FECACA',
-                color: '#991B1B',
-                padding: '12px',
-                borderRadius: '8px',
-                fontSize: '12.5px',
-                marginBottom: '16px',
-              }}
-            >
-              <strong>Recovery Notice:</strong> {recoveryError}
-            </div>
-          )}
-
-          <form onSubmit={handleRecoverySubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#0B2E6F', marginBottom: '6px' }}>
-                Register / Roll Number *
-              </label>
-              <input
-                type="text"
-                value={recoveryRegNumber}
-                onChange={(e) => setRecoveryRegNumber(e.target.value)}
-                placeholder="e.g. 910021104001"
-                required
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  border: '1.5px solid #CBD5E1',
-                  fontSize: '13.5px',
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#0B2E6F', marginBottom: '6px' }}>
-                Verification Factor (Email or Mobile Phone) *
-              </label>
-              <input
-                type="text"
-                value={recoveryVerification}
-                onChange={(e) => setRecoveryVerification(e.target.value)}
-                placeholder="Enter registered college email or 10-digit mobile phone"
-                required
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: '8px',
-                  border: '1.5px solid #CBD5E1',
-                  fontSize: '13.5px',
-                  boxSizing: 'border-box',
-                }}
-              />
-              <span style={{ fontSize: '11px', color: '#64748B', marginTop: '4px', display: 'block' }}>
-                Self-service recovery is limited to 1 time per attempt. Additional recoveries require admin approval.
-              </span>
-            </div>
-
-            <button
-              type="submit"
-              disabled={recoveryLoading}
-              style={{
-                marginTop: '8px',
-                padding: '12px',
-                borderRadius: '8px',
-                border: 'none',
-                backgroundColor: recoveryLoading ? '#94A3B8' : '#1455B8',
-                color: '#FFFFFF',
-                fontSize: '14px',
-                fontWeight: 700,
-                cursor: recoveryLoading ? 'not-allowed' : 'pointer',
-              }}
-            >
-              {recoveryLoading ? 'Verifying & Restoring Session...' : 'Restore Examination Session →'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setRecoveryError('');
-                setStep('register');
-              }}
-              style={{
-                padding: '8px',
-                background: 'none',
-                border: 'none',
-                color: '#64748B',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              ← Back to Registration
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────────
-  // RESUME ASSESSMENT CONFIRMATION VIEW
+  // RESUME / ALREADY COMPLETED / SELECT ASSESSMENT SUB-VIEWS
   // ─────────────────────────────────────────────────────────────────────────────
   if (step === 'resume_attempt' && resumableAttempt) {
     return (
       <div
         style={{
-          width: '100%',
           minHeight: '100vh',
-          backgroundImage: `url(${backgroundImage})`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'center',
-          backgroundRepeat: 'no-repeat',
+          width: '100%',
+          background: 'linear-gradient(135deg, #09255A 0%, #0D52D6 55%, #EFF6FF 100%)',
           display: 'flex',
-          justifyContent: 'flex-end',
+          justifyContent: 'center',
           alignItems: 'center',
+          padding: isTabletOrLarger ? '32px 24px' : '16px 12px',
           boxSizing: 'border-box',
-          padding: '24px 16px',
           fontFamily: "'Manrope', 'Plus Jakarta Sans', system-ui, sans-serif",
         }}
       >
         <div
           style={{
-            maxWidth: '520px',
+            maxWidth: '540px',
             width: '100%',
-            backgroundColor: 'rgba(255, 255, 255, 0.95)',
-            backdropFilter: 'blur(12px)',
-            WebkitBackdropFilter: 'blur(12px)',
+            backgroundColor: '#FFFFFF',
             borderRadius: '20px',
-            boxShadow: '0 25px 60px -15px rgba(11, 46, 111, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.85)',
-            padding: '36px 36px 32px',
-            margin: '16px 48px',
+            boxShadow: '0 25px 60px -15px rgba(11, 46, 111, 0.3)',
+            padding: isTabletOrLarger ? '36px' : '24px 18px',
             boxSizing: 'border-box',
           }}
         >
-          {/* CSL Typography Logo */}
-          <div
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '20px' }}>
+            <img src={cslTypographyLogo} alt="CSL Creator Space Lab" style={{ height: '32px', width: 'auto' }} />
+          </div>
+          <span
             style={{
-              display: 'flex',
-              justifyContent: 'center',
+              display: 'inline-flex',
               alignItems: 'center',
-              marginBottom: '20px',
-            }}
-          >
-            <img
-              src={cslTypographyLogo}
-              alt="CSL Creator Space Lab"
-              style={{ height: '30px', width: 'auto', objectFit: 'contain', display: 'block' }}
-            />
-          </div>
-
-          <div style={{ marginBottom: '14px' }}>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                backgroundColor: '#ECFDF5',
-                border: '1px solid #A7F3D0',
-                color: '#065F46',
-                padding: '4px 12px',
-                borderRadius: '12px',
-                fontSize: '11.5px',
-                fontWeight: 800,
-                letterSpacing: '0.04em',
-                textTransform: 'uppercase',
-              }}
-            >
-              <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#10B981', display: 'inline-block' }} />
-              Active Session Verified
-            </span>
-          </div>
-
-          <h2
-            style={{
-              fontSize: '24px',
+              gap: '6px',
+              backgroundColor: '#ECFDF5',
+              border: '1px solid #A7F3D0',
+              color: '#065F46',
+              padding: '4px 12px',
+              borderRadius: '12px',
+              fontSize: '11.5px',
               fontWeight: 800,
-              color: '#0B2E6F',
-              margin: '0 0 8px 0',
-              letterSpacing: '-0.02em',
+              textTransform: 'uppercase',
+              marginBottom: '12px',
             }}
           >
+            Active Session Verified
+          </span>
+          <h2 style={{ fontSize: '22px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 8px 0' }}>
             Resume Assessment
           </h2>
-
-          <p style={{ fontSize: '13.5px', color: '#475569', lineHeight: 1.5, margin: '0 0 20px 0' }}>
-            Identity verified successfully. You have an active examination session in progress. You can now resume your assessment.
+          <p style={{ fontSize: '13.5px', color: '#475569', lineHeight: 1.5, margin: '0 0 18px 0' }}>
+            Your active session is verified with saved answers and server timer intact.
           </p>
-
-          {/* Candidate & Attempt Details Card */}
-          <div
-            style={{
-              backgroundColor: '#F8FAFC',
-              borderRadius: '12px',
-              border: '1px solid #E2E8F0',
-              padding: '16px 18px',
-              marginBottom: '18px',
-              fontSize: '13px',
-              lineHeight: 1.6,
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #F1F5F9', paddingBottom: '6px', marginBottom: '6px' }}>
-              <span style={{ color: '#64748B', fontWeight: 600 }}>Candidate Name:</span>
-              <span style={{ color: '#0F172A', fontWeight: 700 }}>{resumableAttempt.full_name || formData.full_name}</span>
+          <div style={{ backgroundColor: '#F8FAFC', borderRadius: '12px', border: '1px solid #E2E8F0', padding: '14px 16px', marginBottom: '18px', fontSize: '13px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
+              <span style={{ color: '#64748B', fontWeight: 600 }}>Candidate:</span>
+              <strong style={{ color: '#0F172A' }}>{resumableAttempt.full_name || formData.full_name}</strong>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #F1F5F9', paddingBottom: '6px', marginBottom: '6px' }}>
-              <span style={{ color: '#64748B', fontWeight: 600 }}>Register Number:</span>
-              <span style={{ color: '#0F172A', fontWeight: 700 }}>{formData.register_number}</span>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #F1F5F9', paddingBottom: '6px', marginBottom: '6px' }}>
-              <span style={{ color: '#64748B', fontWeight: 600 }}>Institution:</span>
-              <span style={{ color: '#0F172A', fontWeight: 700 }}>{resumableAttempt.college || formData.college}</span>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #F1F5F9', paddingBottom: '6px', marginBottom: '6px' }}>
-              <span style={{ color: '#64748B', fontWeight: 600 }}>Assessment Track:</span>
-              <span style={{ color: '#1455B8', fontWeight: 700 }}>{resumableAttempt.assessment_title || 'CSL Assessment Track'}</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
+              <span style={{ color: '#64748B', fontWeight: 600 }}>Register No:</span>
+              <strong style={{ color: '#0F172A' }}>{formData.register_number}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: '#64748B', fontWeight: 600 }}>Attempt Status:</span>
-              <span style={{ color: '#16A34A', fontWeight: 700 }}>In Progress (Eligible to Resume)</span>
+              <span style={{ color: '#64748B', fontWeight: 600 }}>Assessment:</span>
+              <strong style={{ color: '#0D52D6' }}>{resumableAttempt.assessment_title || 'CSL Assessment Track'}</strong>
             </div>
           </div>
-
-          {/* Preserved Session Highlights */}
-          <div
-            style={{
-              backgroundColor: '#EFF6FF',
-              borderRadius: '10px',
-              border: '1px solid #BFDBFE',
-              padding: '12px 16px',
-              marginBottom: '22px',
-              fontSize: '12px',
-              color: '#1E40AF',
-              lineHeight: 1.5,
-            }}
-          >
-            <div style={{ fontWeight: 700, marginBottom: '4px' }}>Session Guarantees:</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-              <div>✓ All saved answers and question states are restored.</div>
-              <div>✓ Official server countdown timer will resume seamlessly.</div>
-              <div>✓ Security monitoring and integrity counters are maintained.</div>
-            </div>
-          </div>
-
           <button
+            type="button"
             onClick={() => {
               if (resumableAttempt.attempt_id) {
                 navigate(`/assessment/exam/${resumableAttempt.attempt_id}`);
@@ -1127,66 +842,53 @@ function AssessmentRegisterPageContent() {
             }}
             style={{
               width: '100%',
-              padding: '13px 20px',
+              height: '46px',
               background: 'linear-gradient(135deg, #0B2E6F 0%, #1455B8 100%)',
               color: '#FFFFFF',
               border: 'none',
               borderRadius: '10px',
-              fontSize: '15px',
-              fontWeight: 800,
+              fontSize: '14.5px',
+              fontWeight: 700,
               cursor: 'pointer',
-              boxShadow: '0 4px 14px rgba(20, 85, 184, 0.3)',
               marginBottom: '10px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px',
-              transition: 'all 0.15s ease',
             }}
           >
-            <span>Resume Assessment</span>
-            <span>→</span>
+            Resume Assessment →
           </button>
-
           <button
+            type="button"
             onClick={() => setStep('register')}
             style={{
               width: '100%',
-              padding: '9px 16px',
+              height: '40px',
               backgroundColor: 'transparent',
               border: '1px solid #CBD5E1',
-              borderRadius: '8px',
+              borderRadius: '10px',
               fontSize: '13px',
               fontWeight: 600,
               color: '#64748B',
               cursor: 'pointer',
             }}
           >
-            Back to Registration Form
+            Back to Registration
           </button>
         </div>
       </div>
     );
   }
 
-  // ─────────────────────────────────────────────────────────────────────────────
-  // ALREADY COMPLETED CONFIRMATION VIEW
-  // ─────────────────────────────────────────────────────────────────────────────
   if (step === 'already_completed' && resumableAttempt) {
     return (
       <div
         style={{
-          width: '100%',
           minHeight: '100vh',
-          backgroundImage: `url(${backgroundImage})`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'center',
-          backgroundRepeat: 'no-repeat',
+          width: '100%',
+          background: 'linear-gradient(135deg, #09255A 0%, #0D52D6 55%, #EFF6FF 100%)',
           display: 'flex',
-          justifyContent: 'flex-end',
+          justifyContent: 'center',
           alignItems: 'center',
+          padding: isTabletOrLarger ? '32px 24px' : '16px 12px',
           boxSizing: 'border-box',
-          padding: '24px 16px',
           fontFamily: "'Manrope', 'Plus Jakarta Sans', system-ui, sans-serif",
         }}
       >
@@ -1194,69 +896,25 @@ function AssessmentRegisterPageContent() {
           style={{
             maxWidth: '520px',
             width: '100%',
-            backgroundColor: 'rgba(255, 255, 255, 0.95)',
-            backdropFilter: 'blur(12px)',
-            WebkitBackdropFilter: 'blur(12px)',
+            backgroundColor: '#FFFFFF',
             borderRadius: '20px',
-            boxShadow: '0 25px 60px -15px rgba(11, 46, 111, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.85)',
-            padding: '36px 36px 32px',
-            margin: '16px 48px',
+            boxShadow: '0 25px 60px -15px rgba(11, 46, 111, 0.3)',
+            padding: isTabletOrLarger ? '36px' : '24px 18px',
             boxSizing: 'border-box',
             textAlign: 'center',
           }}
         >
-          {/* CSL Typography Logo */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-              marginBottom: '20px',
-            }}
-          >
-            <img
-              src={cslTypographyLogo}
-              alt="CSL Creator Space Lab"
-              style={{ height: '30px', width: 'auto', objectFit: 'contain', display: 'block' }}
-            />
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '18px' }}>
+            <img src={cslTypographyLogo} alt="CSL Creator Space Lab" style={{ height: '32px', width: 'auto' }} />
           </div>
-
-          <div
-            style={{
-              width: '56px',
-              height: '56px',
-              borderRadius: '50%',
-              backgroundColor: '#ECFDF5',
-              border: '2px solid #A7F3D0',
-              color: '#059669',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 16px',
-              fontSize: '26px',
-              fontWeight: 800,
-            }}
-          >
-            ✓
-          </div>
-
-          <h2
-            style={{
-              fontSize: '22px',
-              fontWeight: 800,
-              color: '#0B2E6F',
-              margin: '0 0 8px 0',
-              letterSpacing: '-0.02em',
-            }}
-          >
+          <h2 style={{ fontSize: '22px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 8px 0' }}>
             Assessment Already Completed
           </h2>
-
-          <p style={{ fontSize: '13.5px', color: '#475569', lineHeight: 1.5, margin: '0 0 24px 0' }}>
-            Our records indicate that you have already submitted your assessment attempt for this account.
+          <p style={{ fontSize: '13.5px', color: '#475569', lineHeight: 1.5, margin: '0 0 22px 0' }}>
+            Our records indicate you have already submitted your attempt for this assessment.
           </p>
-
           <button
+            type="button"
             onClick={() => {
               if (resumableAttempt.attempt_id) {
                 navigate(`/assessment/results/${resumableAttempt.attempt_id}`);
@@ -1264,55 +922,53 @@ function AssessmentRegisterPageContent() {
             }}
             style={{
               width: '100%',
-              padding: '12px 20px',
+              height: '46px',
               background: 'linear-gradient(135deg, #0B2E6F 0%, #1455B8 100%)',
               color: '#FFFFFF',
               border: 'none',
               borderRadius: '10px',
               fontSize: '14px',
-              fontWeight: 800,
+              fontWeight: 700,
               cursor: 'pointer',
               marginBottom: '10px',
             }}
           >
             View Submission Confirmation →
           </button>
-
           <button
+            type="button"
             onClick={() => setStep('register')}
             style={{
               width: '100%',
-              padding: '9px 16px',
+              height: '40px',
               backgroundColor: 'transparent',
               border: '1px solid #CBD5E1',
-              borderRadius: '8px',
+              borderRadius: '10px',
               fontSize: '13px',
               fontWeight: 600,
               color: '#64748B',
               cursor: 'pointer',
             }}
           >
-            Back to Registration Form
+            Back to Registration
           </button>
         </div>
       </div>
     );
   }
 
-  // ─────────────────────────────────────────────────────────────────────────────
-  // STEP 2: ASSESSMENT SELECTION VIEW
-  // ─────────────────────────────────────────────────────────────────────────────
   if (step === 'select_assessment') {
     return (
       <div
         style={{
           minHeight: '100vh',
-          backgroundColor: '#FCFAF5',
-          padding: '40px 20px',
+          backgroundColor: '#F8FAFC',
+          padding: isTabletOrLarger ? '36px 20px' : '16px 12px',
           display: 'flex',
           justifyContent: 'center',
           alignItems: 'flex-start',
-          fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif",
+          boxSizing: 'border-box',
+          fontFamily: "'Manrope', 'Plus Jakarta Sans', system-ui, sans-serif",
         }}
       >
         <div
@@ -1321,65 +977,65 @@ function AssessmentRegisterPageContent() {
             width: '100%',
             backgroundColor: '#FFFFFF',
             borderRadius: '16px',
-            boxShadow: '0 10px 30px -5px rgba(11, 46, 111, 0.07)',
-            padding: '36px',
-            border: '1px solid rgba(245, 184, 61, 0.28)',
+            boxShadow: '0 10px 30px -5px rgba(11, 46, 111, 0.08)',
+            padding: isTabletOrLarger ? '32px' : '20px 16px',
+            border: '1px solid #E2E8F0',
             boxSizing: 'border-box',
           }}
         >
-          {/* Header */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              borderBottom: '1px solid #FAF7F3',
-              paddingBottom: '20px',
-              marginBottom: '24px',
+              flexWrap: 'wrap',
+              gap: '12px',
+              borderBottom: '1px solid #E2E8F0',
+              paddingBottom: '16px',
+              marginBottom: '20px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-              <img
-                src={cslTypographyLogo}
-                alt="CSL Logo"
-                style={{ height: '32px', width: 'auto', objectFit: 'contain' }}
-              />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+              <img src={cslTypographyLogo} alt="CSL Logo" style={{ height: '30px', width: 'auto' }} />
               <div>
                 <h1 style={{ fontSize: '20px', fontWeight: 800, color: '#0B2E6F', margin: 0 }}>
                   Assigned Assessments
                 </h1>
-                <p style={{ fontSize: '13px', color: '#6B7280', margin: '2px 0 0 0' }}>
-                  Select an assessment for your institution to proceed.
+                <p style={{ fontSize: '13px', color: '#64748B', margin: '2px 0 0 0' }}>
+                  Select an assessment assigned to your institution to proceed.
                 </p>
               </div>
             </div>
 
             <button
-              onClick={() => setStep('register')}
+              type="button"
+              onClick={() => {
+                setStep('register');
+                navigate('/assessment/register');
+              }}
               style={{
-                fontSize: '12px',
-                color: '#6B7280',
-                background: 'none',
-                border: '1px solid #E5E7EB',
-                borderRadius: '6px',
-                padding: '6px 12px',
+                fontSize: '12.5px',
+                color: '#475569',
+                background: '#F8FAFC',
+                border: '1px solid #CBD5E1',
+                borderRadius: '8px',
+                padding: '7px 14px',
                 cursor: 'pointer',
                 fontWeight: 600,
               }}
             >
-              ← Back to Details
+              ← Back to Portal
             </button>
           </div>
 
-          {/* Candidate Profile Badge */}
           {candidateInfo && (
             <div
               style={{
-                backgroundColor: '#FAF7F3',
-                borderRadius: '10px',
+                backgroundColor: '#EFF6FF',
+                borderRadius: '12px',
                 padding: '14px 18px',
-                marginBottom: '24px',
-                border: '1px solid rgba(245, 184, 61, 0.25)',
+                marginBottom: '20px',
+                border: '1px solid #BFDBFE',
                 display: 'flex',
                 flexWrap: 'wrap',
                 alignItems: 'center',
@@ -1388,243 +1044,98 @@ function AssessmentRegisterPageContent() {
               }}
             >
               <div>
-                <div style={{ fontSize: '14px', fontWeight: 700, color: '#0B2E6F' }}>
-                  {candidateInfo.full_name}
-                  <span
-                    style={{
-                      marginLeft: '8px',
-                      fontSize: '12px',
-                      color: '#6B7280',
-                      fontWeight: 500,
-                    }}
-                  >
+                <div style={{ fontSize: '14.5px', fontWeight: 700, color: '#0B2E6F' }}>
+                  {candidateInfo.full_name}{' '}
+                  <span style={{ fontSize: '12px', color: '#475569', fontWeight: 600 }}>
                     ({candidateInfo.register_number})
                   </span>
                 </div>
-                <div style={{ fontSize: '12px', color: '#4B5563', marginTop: '2px' }}>
-                  {(candidateInfo.college || formData.college)} · {(candidateInfo.department || formData.department)} · {(candidateInfo.year_of_study || formData.year_of_study)}
+                <div style={{ fontSize: '12.5px', color: '#334155', marginTop: '2px' }}>
+                  {candidateInfo.college || formData.college} · {candidateInfo.department || formData.department}
+                  {candidateInfo.section ? ` (Section ${candidateInfo.section})` : ''} · {candidateInfo.year_of_study || formData.year_of_study}
                 </div>
               </div>
-
-              <div
+              <span
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                  color: '#059669',
+                  backgroundColor: '#DCFCE7',
+                  color: '#15803D',
                   padding: '4px 10px',
                   borderRadius: '9999px',
                   fontSize: '11px',
                   fontWeight: 700,
                 }}
               >
-                ● Active Profile
-              </div>
+                ● Verified Candidate
+              </span>
             </div>
           )}
 
-          {/* Assessments List */}
           {loadingAssessments ? (
-            <div style={{ textAlign: 'center', padding: '40px', color: '#6B7280' }}>
+            <div style={{ textAlign: 'center', padding: '40px', color: '#64748B' }}>
               Loading assigned assessments...
             </div>
           ) : candidateAssessments.length === 0 ? (
-            <div
-              style={{
-                textAlign: 'center',
-                padding: '48px 20px',
-                backgroundColor: '#FAF7F3',
-                borderRadius: '12px',
-                border: '1px dashed #CBD5E1',
-              }}
-            >
-              <div style={{ fontSize: '32px', marginBottom: '8px' }}>📋</div>
+            <div style={{ textAlign: 'center', padding: '40px 20px', backgroundColor: '#F8FAFC', borderRadius: '12px', border: '1px dashed #CBD5E1' }}>
               <h3 style={{ fontSize: '16px', fontWeight: 700, color: '#0B2E6F', margin: '0 0 6px 0' }}>
                 No Assessments Assigned
               </h3>
-              <p style={{ fontSize: '13px', color: '#6B7280', maxWidth: '420px', margin: '0 auto 16px' }}>
-                There are currently no active or open assessments enrolled for{' '}
-                <strong>{candidateInfo?.college || formData.college}</strong>. Please check back later or
-                contact your college placement coordinator.
+              <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '420px', margin: '0 auto 16px' }}>
+                There are currently no active or open assessments enrolled for <strong>{candidateInfo?.college || formData.college}</strong>.
               </p>
               <button
-                onClick={() => setStep('register')}
-                style={{
-                  padding: '8px 16px',
-                  backgroundColor: '#0B2E6F',
-                  color: '#FFFFFF',
-                  borderRadius: '6px',
-                  border: 'none',
-                  fontWeight: 600,
-                  fontSize: '13px',
-                  cursor: 'pointer',
+                type="button"
+                onClick={() => {
+                  setStep('register');
+                  navigate('/assessment/register');
                 }}
+                style={{ padding: '9px 18px', backgroundColor: '#0B2E6F', color: '#FFFFFF', borderRadius: '8px', border: 'none', fontWeight: 600, fontSize: '13px', cursor: 'pointer' }}
               >
                 Return to Registration
               </button>
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '16px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '14px' }}>
               {candidateAssessments.map((assessment) => {
                 const canTake = assessment.user_can_attempt;
                 const hasCompleted =
                   assessment.latest_attempt_id &&
-                  ['SUBMITTED', 'TIMED_OUT', 'FLAGGED_FOR_REVIEW'].includes(
-                    assessment.latest_attempt_state || ''
-                  );
-
+                  ['SUBMITTED', 'TIMED_OUT', 'FLAGGED_FOR_REVIEW'].includes(assessment.latest_attempt_state || '');
                 return (
                   <div
                     key={assessment.id}
                     style={{
-                      border: canTake ? '1px solid #1455B8' : '1px solid #E2E8F0',
+                      border: canTake ? '1.5px solid #0D52D6' : '1px solid #E2E8F0',
                       borderRadius: '12px',
-                      padding: '20px',
-                      backgroundColor: canTake ? '#FFFFFF' : '#FAFAFA',
-                      boxShadow: canTake ? '0 4px 14px rgba(20, 85, 184, 0.08)' : 'none',
+                      padding: '18px 20px',
+                      backgroundColor: '#FFFFFF',
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: '12px',
+                      gap: '10px',
                     }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        flexWrap: 'wrap',
-                        gap: '8px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span
-                          style={{
-                            fontFamily: 'monospace',
-                            fontSize: '12px',
-                            fontWeight: 700,
-                            color: '#0B2E6F',
-                            backgroundColor: 'rgba(20, 85, 184, 0.08)',
-                            padding: '3px 8px',
-                            borderRadius: '4px',
-                          }}
-                        >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontFamily: 'monospace', fontSize: '12px', fontWeight: 700, color: '#0B2E6F', backgroundColor: '#EFF6FF', padding: '3px 8px', borderRadius: '6px' }}>
                           {assessment.code}
                         </span>
-                        <h3 style={{ fontSize: '16px', fontWeight: 800, color: '#0B2E6F', margin: 0 }}>
-                          {assessment.title}
-                        </h3>
+                        <h3 style={{ fontSize: '16px', fontWeight: 800, color: '#0B2E6F', margin: 0 }}>{assessment.title}</h3>
                       </div>
-
-                      {/* Status Badges */}
-                      <div>
-                        {assessment.status === 'OPEN' && canTake && (
-                          <span
-                            style={{
-                              backgroundColor: '#DCFCE7',
-                              color: '#15803D',
-                              fontSize: '12px',
-                              fontWeight: 700,
-                              padding: '4px 10px',
-                              borderRadius: '9999px',
-                            }}
-                          >
-                            ● Open for Attempts ({assessment.attempts_count}/{assessment.max_attempts})
-                          </span>
-                        )}
-                        {assessment.status === 'OPEN' && !canTake && hasCompleted && (
-                          <span
-                            style={{
-                              backgroundColor: '#E0E7FF',
-                              color: '#3730A3',
-                              fontSize: '12px',
-                              fontWeight: 700,
-                              padding: '4px 10px',
-                              borderRadius: '9999px',
-                            }}
-                          >
-                            ✓ Attempt Completed
-                          </span>
-                        )}
-                        {assessment.status === 'CLOSED' && (
-                          <span
-                            style={{
-                              backgroundColor: '#F3F4F6',
-                              color: '#4B5563',
-                              fontSize: '12px',
-                              fontWeight: 700,
-                              padding: '4px 10px',
-                              borderRadius: '9999px',
-                            }}
-                          >
-                            🔒 Closed
-                          </span>
-                        )}
-                        {assessment.status === 'SCHEDULED' && (
-                          <span
-                            style={{
-                              backgroundColor: '#FEF3C7',
-                              color: '#92400E',
-                              fontSize: '12px',
-                              fontWeight: 700,
-                              padding: '4px 10px',
-                              borderRadius: '9999px',
-                            }}
-                          >
-                            🕒 Scheduled
-                          </span>
-                        )}
-                      </div>
+                      <span style={{ fontSize: '12px', fontWeight: 700, padding: '4px 10px', borderRadius: '9999px', backgroundColor: canTake ? '#DCFCE7' : '#F1F5F9', color: canTake ? '#15803D' : '#475569' }}>
+                        {assessment.status}
+                      </span>
                     </div>
-
                     {assessment.description && (
-                      <p style={{ fontSize: '13px', color: '#4B5563', margin: 0, lineHeight: 1.5 }}>
-                        {assessment.description}
-                      </p>
+                      <p style={{ fontSize: '13px', color: '#475569', margin: 0 }}>{assessment.description}</p>
                     )}
-
-                    {/* Metadata Badges */}
-                    <div
-                      style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        gap: '12px',
-                        fontSize: '12px',
-                        color: '#6B7280',
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        ⏱️ <strong>{assessment.duration_minutes} Mins</strong>
-                      </span>
-                      <span>·</span>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        📝{' '}
-                        <strong>
-                          {assessment.sections && assessment.sections.length > 0
-                            ? assessment.sections.reduce((sum, s) => sum + (s.question_count || 0), 0)
-                            : (assessment.aptitude_count || 0) + (assessment.coding_count || 0)}{' '}
-                          MCQs
-                        </strong>{' '}
-                        {assessment.sections && assessment.sections.length > 0
-                          ? ` (${assessment.sections.map((s) => `${s.question_count} ${s.code || s.name}`).join(' / ')})`
-                          : (assessment.aptitude_count || assessment.coding_count)
-                            ? ` (${assessment.aptitude_count || 0} Apt / ${assessment.coding_count || 0} Code)`
-                            : ''}
-                      </span>
-                      <span>·</span>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        🎯 <strong>{assessment.total_marks} Marks</strong>
-                      </span>
-                      <span>·</span>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        🔁 Allowed Attempts: <strong>{assessment.max_attempts}</strong>
-                      </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '12.5px', color: '#64748B' }}>
+                      <span>⏱ {assessment.duration_minutes} mins</span>
+                      <span>🎯 {assessment.total_marks} marks</span>
+                      <span>🔁 Attempts: {assessment.attempts_count}/{assessment.max_attempts}</span>
                     </div>
-
-                    {/* Action Button */}
-                    <div style={{ marginTop: '8px', display: 'flex', gap: '10px' }}>
+                    <div style={{ marginTop: '4px' }}>
                       {canTake ? (
                         <button
+                          type="button"
                           onClick={() => handleSelectAssessment(assessment)}
                           style={{
                             padding: '10px 18px',
@@ -1632,16 +1143,16 @@ function AssessmentRegisterPageContent() {
                             color: '#FFFFFF',
                             border: 'none',
                             borderRadius: '8px',
-                            fontSize: '13px',
+                            fontSize: '13.5px',
                             fontWeight: 700,
                             cursor: 'pointer',
-                            boxShadow: '0 3px 8px rgba(11, 46, 111, 0.2)',
                           }}
                         >
                           Select & Proceed to Instructions →
                         </button>
                       ) : hasCompleted && assessment.latest_attempt_id ? (
                         <button
+                          type="button"
                           onClick={() => navigate(`/assessment/results/${assessment.latest_attempt_id}`)}
                           style={{
                             padding: '10px 18px',
@@ -1654,24 +1165,10 @@ function AssessmentRegisterPageContent() {
                             cursor: 'pointer',
                           }}
                         >
-                          View Verified Scorecard →
+                          View Scorecard →
                         </button>
                       ) : (
-                        <button
-                          disabled
-                          style={{
-                            padding: '10px 18px',
-                            backgroundColor: '#E5E7EB',
-                            color: '#9CA3AF',
-                            border: 'none',
-                            borderRadius: '8px',
-                            fontSize: '13px',
-                            fontWeight: 600,
-                            cursor: 'not-allowed',
-                          }}
-                        >
-                          Assessment Not Accessible
-                        </button>
+                        <span style={{ fontSize: '12.5px', color: '#94A3B8', fontWeight: 600 }}>Assessment Unavailable</span>
                       )}
                     </div>
                   </div>
@@ -1685,1143 +1182,1334 @@ function AssessmentRegisterPageContent() {
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // STEP 1: CANDIDATE REGISTRATION VIEW
+  // MAIN PORTAL SHELL (LEFT BRANDING PANEL + RIGHT UNIFIED AUTH CARD)
   // ─────────────────────────────────────────────────────────────────────────────
+  const activeAuthTab: 'register' | 'login' | 'recover' =
+    step === 'login' ? 'login' : step === 'recover' ? 'recover' : 'register';
+
+  const switchAuthTab = (target: 'register' | 'login' | 'recover') => {
+    setError('');
+    setLoginError('');
+    setRecoveryError('');
+    setStep(target);
+  };
+
+  const featureHighlights = [
+    {
+      icon: '🛡️',
+      title: 'CSL Sentinel Protection',
+      desc: 'Live fullscreen monitoring, tab-switch auditing, and tamper-resistant exam sessions.',
+    },
+    {
+      icon: '💻',
+      title: 'MCQ & Coding Assessments',
+      desc: 'Timed aptitude and multi-language in-browser Python 3 & Java 17 coding sandboxes.',
+    },
+    {
+      icon: '📊',
+      title: 'Track Your Performance',
+      desc: 'Instant submission confirmation with transparent section-level diagnostic breakdowns.',
+    },
+  ];
+
+  const selectedCollegeName =
+    formData.college || colleges.find((c) => c.id === formData.college_id)?.name || '';
+
   return (
     <div
       style={{
         minHeight: '100vh',
         width: '100%',
-        backgroundImage: `url(${backgroundImage})`,
-        backgroundSize: 'cover',
-        backgroundPosition: 'center',
-        backgroundRepeat: 'no-repeat',
+        overflowX: 'hidden',
+        background: 'linear-gradient(145deg, #071D49 0%, #0D47A1 45%, #EEF4FF 100%)',
         display: 'flex',
-        justifyContent: 'flex-end',
-        alignItems: 'center',
-        padding: '24px 16px',
+        justifyContent: 'center',
+        alignItems: isDesktop ? 'center' : 'flex-start',
+        padding: isDesktop ? '28px 32px' : isTabletOrLarger ? '24px 20px' : '12px',
         boxSizing: 'border-box',
         fontFamily: "'Manrope', 'Plus Jakarta Sans', system-ui, sans-serif",
       }}
     >
       <div
+        data-testid="registration-portal-shell"
         style={{
           width: '100%',
-          maxWidth: '520px',
-          backgroundColor: 'rgba(255, 255, 255, 0.95)',
-          backdropFilter: 'blur(12px)',
-          WebkitBackdropFilter: 'blur(12px)',
-          borderRadius: '20px',
-          boxShadow: '0 25px 60px -15px rgba(11, 46, 111, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.85)',
-          padding: '36px 36px 32px',
-          margin: '16px 48px',
-          boxSizing: 'border-box',
+          maxWidth: '1160px',
+          display: 'grid',
+          gridTemplateColumns: isDesktop ? 'minmax(320px, 440px) minmax(0, 1fr)' : '1fr',
+          borderRadius: isTabletOrLarger ? '24px' : '16px',
+          overflow: 'visible',
+          boxShadow: '0 28px 70px -18px rgba(7, 29, 73, 0.42)',
+          backgroundColor: '#FFFFFF',
         }}
       >
-        <div style={{ marginBottom: '22px' }}>
-          {/* CSL Typography Logo at top - centered and unboxed */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-              marginBottom: '16px',
-            }}
-          >
-            <img
-              src={cslTypographyLogo}
-              alt="CSL Creator Space Lab"
-              style={{ height: '32px', width: 'auto', objectFit: 'contain', display: 'block' }}
-            />
-          </div>
-
-          {/* Exact Title: CSL Assessment Portal */}
-          <h1
-            style={{
-              fontSize: '24px',
-              fontWeight: 800,
-              color: '#0B2E6F',
-              margin: '0 0 6px 0',
-              letterSpacing: '-0.02em',
-            }}
-          >
-            CSL Assessment Portal
-          </h1>
-          <p style={{ fontSize: '13px', color: '#64748B', margin: 0, lineHeight: 1.5 }}>
-            Enter your student details to register or continue your assigned assessment round.
-          </p>
-        </div>
-
-        {error && (
-          <div
-            style={{
-              backgroundColor: '#FEE2E2',
-              border: '1px solid #FECACA',
-              color: '#991B1B',
-              padding: '12px 16px',
-              borderRadius: '8px',
-              fontSize: '13px',
-              lineHeight: 1.5,
-              marginBottom: '20px',
-            }}
-          >
-            <strong>⚠️ Registration Notice:</strong> {error}
-          </div>
-        )}
-
-        {/* Quick Sign-In Option for Returning Candidates */}
-        <div
+        {/* LEFT BRANDING PANEL */}
+        <aside
+          data-testid="registration-left-panel"
           style={{
-            backgroundColor: '#F0FDF4',
-            border: '1px solid #BBF7D0',
-            borderRadius: '10px',
-            padding: '10px 14px',
-            marginBottom: '12px',
+            position: 'relative',
+            overflow: 'hidden',
+            background: 'linear-gradient(160deg, #09255A 0%, #0D47A1 58%, #1565C0 100%)',
+            color: '#FFFFFF',
+            padding: isDesktop ? '40px 34px' : isTabletOrLarger ? '28px 28px' : '22px 18px',
+            borderRadius: isDesktop
+              ? '24px 0 0 24px'
+              : isTabletOrLarger
+                ? '24px 24px 0 0'
+                : '16px 16px 0 0',
             display: 'flex',
+            flexDirection: 'column',
             justifyContent: 'space-between',
-            alignItems: 'center',
-            fontSize: '12.5px',
+            gap: isDesktop ? '24px' : '16px',
+            boxSizing: 'border-box',
           }}
         >
-          <div style={{ color: '#166534' }}>
-            <strong>Already registered for this drive or assessment?</strong>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setLoginError('');
-              setStep('login');
-            }}
-            style={{
-              padding: '4px 12px',
-              backgroundColor: '#16A34A',
-              color: '#FFFFFF',
-              border: 'none',
-              borderRadius: '6px',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            Sign In Here →
-          </button>
-        </div>
-
-        {/* Emergency Session Recovery Banner (Phase 2.1) */}
-        <div
-          style={{
-            backgroundColor: '#EFF6FF',
-            border: '1px solid #BFDBFE',
-            borderRadius: '10px',
-            padding: '10px 14px',
-            marginBottom: '16px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            fontSize: '12.5px',
-          }}
-        >
-          <div style={{ color: '#1E40AF' }}>
-            <strong>Accidentally closed or lost connection?</strong>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setRecoveryError('');
-              setStep('recover');
-            }}
-            style={{
-              padding: '4px 10px',
-              backgroundColor: '#1D4ED8',
-              color: '#FFFFFF',
-              border: 'none',
-              borderRadius: '6px',
-              fontSize: '11.5px',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            Recover Session →
-          </button>
-        </div>
-
-        {/* Drive / Access Code Banner & Verification Box */}
-        {resolvedInfo ? (
+          {/* Decorative Curved Background Shapes (Blue & Yellow Brand Palette) */}
           <div
+            aria-hidden="true"
             style={{
-              padding: '12px 16px',
-              backgroundColor: '#EFF6FF',
-              border: '1px solid #BFDBFE',
-              borderRadius: '12px',
-              marginBottom: '16px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
+              position: 'absolute',
+              top: '-90px',
+              right: '-90px',
+              width: '240px',
+              height: '240px',
+              borderRadius: '50%',
+              background: 'radial-gradient(circle, rgba(245, 184, 61, 0.28) 0%, rgba(245, 184, 61, 0) 70%)',
+              pointerEvents: 'none',
             }}
-          >
-            <div>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#1E40AF' }}>
-                {resolvedInfo.type === 'DRIVE' ? 'RECRUITMENT DRIVE REGISTRATION' : 'SPECIAL ACCESS INVITE'}
-              </div>
-              <div style={{ fontSize: '14px', fontWeight: 700, color: '#0F172A' }}>
-                {resolvedInfo.name} ({resolvedInfo.code})
-              </div>
-            </div>
-            <span style={{ fontSize: '12px', color: '#16A34A', fontWeight: 700 }}>✓ Verified</span>
-          </div>
-        ) : (
-          <div style={{ marginBottom: '16px' }}>
-            {!showCodeSection ? (
-              <button
-                type="button"
-                onClick={() => setShowCodeSection(true)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  padding: 0,
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  color: '#0052CC',
-                  cursor: 'pointer',
-                  textDecoration: 'underline',
-                }}
-              >
-                Have a Drive Code or Assessment Invite? Click here
-              </button>
-            ) : (
-              <div
-                style={{
-                  padding: '12px',
-                  backgroundColor: '#F8FAFC',
-                  border: '1px solid #E2E8F0',
-                  borderRadius: '12px',
-                }}
-              >
-                <div style={{ fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
-                  Enter Access Code or Drive Code
-                </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input
-                    type="text"
-                    value={manualCodeInput}
-                    onChange={(e) => setManualCodeInput(e.target.value.toUpperCase())}
-                    placeholder="e.g. TN2026MEGA"
-                    style={{
-                      flex: 1,
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid #CBD5E1',
-                      fontSize: '13px',
-                      fontFamily: 'monospace',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={handleVerifyManualCode}
-                    disabled={resolvingCode || !manualCodeInput.trim()}
-                    style={{
-                      backgroundColor: '#0052CC',
-                      color: '#FFFFFF',
-                      padding: '8px 16px',
-                      borderRadius: '8px',
-                      border: 'none',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {resolvingCode ? 'Checking...' : 'Verify'}
-                  </button>
-                </div>
-                {codeResolutionError && (
-                  <div style={{ fontSize: '11px', color: '#DC2626', marginTop: '6px' }}>
-                    {codeResolutionError}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+          />
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              bottom: '-110px',
+              left: '-80px',
+              width: '280px',
+              height: '280px',
+              borderRadius: '50%',
+              border: '32px solid rgba(255, 255, 255, 0.06)',
+              pointerEvents: 'none',
+            }}
+          />
 
-        {/* Registration Mode Selector */}
-        <div
-          style={{
-            display: 'flex',
-            backgroundColor: '#F1F5F9',
-            borderRadius: '12px',
-            padding: '4px',
-            marginBottom: '20px',
-            gap: '4px',
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => { setRegMode('new'); setLinkExistingError(''); }}
-            style={{
-              flex: 1,
-              padding: '8px 12px',
-              borderRadius: '9px',
-              border: 'none',
-              fontWeight: 700,
-              fontSize: '13px',
-              cursor: 'pointer',
-              backgroundColor: regMode === 'new' ? '#0D52D6' : 'transparent',
-              color: regMode === 'new' ? '#FFFFFF' : '#475569',
-              transition: 'all 0.15s ease',
-            }}
-          >
-            New Student Registration
-          </button>
-          <button
-            type="button"
-            onClick={() => { setRegMode('existing'); setError(''); }}
-            style={{
-              flex: 1,
-              padding: '8px 12px',
-              borderRadius: '9px',
-              border: 'none',
-              fontWeight: 700,
-              fontSize: '13px',
-              cursor: 'pointer',
-              backgroundColor: regMode === 'existing' ? '#0D52D6' : 'transparent',
-              color: regMode === 'existing' ? '#FFFFFF' : '#475569',
-              transition: 'all 0.15s ease',
-            }}
-          >
-            Already Registered? Fast Link
-          </button>
-        </div>
-
-        {regMode === 'existing' ? (
-          <form onSubmit={handleFastLinkExisting} style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginBottom: '24px' }}>
+          <div style={{ position: 'relative', zIndex: 1 }}>
+            {/* Brand Logo Badge */}
             <div
               style={{
-                padding: '14px 18px',
-                backgroundColor: '#EFF6FF',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '10px',
+                backgroundColor: '#FFFFFF',
+                padding: '8px 14px',
                 borderRadius: '12px',
-                border: '1px solid #BFDBFE',
-                fontSize: '13px',
-                color: '#1E40AF',
-                lineHeight: 1.5,
+                boxShadow: '0 8px 20px rgba(0, 0, 0, 0.16)',
+                marginBottom: isDesktop ? '24px' : '14px',
               }}
             >
-              <strong>Fast Account Linking:</strong> Already registered with CSL? Enter your Register Number and registered Email or Phone. We will link this drive directly to your existing account without losing any historical data or creating duplicate records.
-            </div>
-
-            {linkExistingError && (
-              <div
-                style={{
-                  padding: '10px 14px',
-                  backgroundColor: '#FEE2E2',
-                  border: '1px solid #FCA5A5',
-                  borderRadius: '10px',
-                  color: '#B91C1C',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                }}
-              >
-                {linkExistingError}
-              </div>
-            )}
-
-            {linkExistingSuccess && (
-              <div
-                style={{
-                  padding: '10px 14px',
-                  backgroundColor: '#DCFCE7',
-                  border: '1px solid #86EFAC',
-                  borderRadius: '10px',
-                  color: '#15803D',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                }}
-              >
-                {linkExistingSuccess}
-              </div>
-            )}
-
-            <div>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                Register / Roll Number *
-              </label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. 710022104088"
-                value={existingRollNo}
-                onChange={(e) => setExistingRollNo(e.target.value.toUpperCase())}
-                style={{
-                  width: '100%',
-                  padding: '10px 14px',
-                  borderRadius: '10px',
-                  border: '1px solid #CBD5E1',
-                  fontSize: '14px',
-                  boxSizing: 'border-box',
-                }}
+              <img
+                src={cslTypographyLogo}
+                alt="Creator Space Lab"
+                style={{ height: '28px', width: 'auto', display: 'block', objectFit: 'contain' }}
               />
             </div>
 
-            <div>
-              <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                Registered Email or Mobile Number *
-              </label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. student@college.edu or 9876543210"
-                value={existingVerification}
-                onChange={(e) => setExistingVerification(e.target.value.toLowerCase())}
-                style={{
-                  width: '100%',
-                  padding: '10px 14px',
-                  borderRadius: '10px',
-                  border: '1px solid #CBD5E1',
-                  fontSize: '14px',
-                  boxSizing: 'border-box',
-                }}
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={linkingExisting}
+            <div
               style={{
-                width: '100%',
-                padding: '12px 20px',
-                backgroundColor: '#0D52D6',
+                display: 'inline-block',
+                marginLeft: '10px',
+                padding: '4px 10px',
+                borderRadius: '9999px',
+                backgroundColor: 'rgba(245, 184, 61, 0.2)',
+                border: '1px solid rgba(245, 184, 61, 0.5)',
+                color: '#FDE68A',
+                fontSize: '11px',
+                fontWeight: 800,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                verticalAlign: 'middle',
+                marginBottom: isDesktop ? '14px' : '6px',
+              }}
+            >
+              Creator Space Lab
+            </div>
+
+            <h1
+              style={{
+                fontSize: isDesktop ? '28px' : '22px',
+                fontWeight: 800,
+                margin: '0 0 10px 0',
+                lineHeight: 1.2,
+                letterSpacing: '-0.02em',
                 color: '#FFFFFF',
-                borderRadius: '12px',
-                border: 'none',
-                fontWeight: 700,
-                fontSize: '14px',
-                cursor: linkingExisting ? 'not-allowed' : 'pointer',
-                marginTop: '8px',
-                boxShadow: '0 4px 12px rgba(13, 82, 214, 0.25)',
               }}
             >
-              {linkingExisting ? 'Verifying & Linking Account...' : 'Link Account & Enter Assessment'}
-            </button>
-          </form>
-        ) : (
-        <form onSubmit={handleSubmit} noValidate style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '14px' }}>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-              <label
-                htmlFor="full_name"
-                style={{ fontSize: '12px', fontWeight: 700, color: '#334155' }}
-              >
-                Full Name *
-              </label>
-              <span style={{ fontSize: '11px', color: '#94A3B8' }}>{formData.full_name.length}/50</span>
-            </div>
-            <input
-              id="full_name"
-              name="full_name"
-              type="text"
-              required
-              maxLength={50}
-              value={formData.full_name}
-              onChange={handleChange}
-              onBlur={() => handleBlur('full_name')}
-              placeholder="e.g. Aditi Sharma"
-              aria-invalid={Boolean(fieldErrors.full_name)}
-              aria-describedby={fieldErrors.full_name ? 'full_name-error' : undefined}
+              CSL Assessment Portal
+            </h1>
+            <p
               style={{
-                width: '100%',
-                padding: '9px 12px',
-                borderRadius: '8px',
-                border: fieldErrors.full_name ? '1px solid #DC2626' : '1px solid #CBD5E1',
-                fontSize: '13px',
-                color: '#111111',
-                boxSizing: 'border-box',
-                outlineColor: '#1455B8',
+                fontSize: '13.5px',
+                color: '#DBEAFE',
+                lineHeight: 1.55,
+                margin: 0,
               }}
-            />
-            {fieldErrors.full_name && (
-              <span
-                id="full_name-error"
-                role="alert"
-                style={{ color: '#DC2626', fontSize: '12px', marginTop: '3px', display: 'block', lineHeight: 1.4 }}
-              >
-                {fieldErrors.full_name}
-              </span>
-            )}
+            >
+              Register, authenticate, or recover your active examination session with verified institutional credentials.
+            </p>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                <label
-                  htmlFor="register_number"
-                  style={{ fontSize: '12px', fontWeight: 700, color: '#334155' }}
-                >
-                  Register / Roll Number *
-                </label>
-                <span style={{ fontSize: '11px', color: '#94A3B8' }}>{formData.register_number.length}/25</span>
-              </div>
-              <input
-                id="register_number"
-                name="register_number"
-                type="text"
-                required
-                maxLength={25}
-                value={formData.register_number}
-                onChange={handleChange}
-                onBlur={() => handleBlur('register_number')}
-                placeholder="e.g. 721721U101"
-                aria-invalid={Boolean(fieldErrors.register_number)}
-                aria-describedby={fieldErrors.register_number ? 'register_number-error' : undefined}
+          {/* Three Feature Highlights */}
+          <div
+            style={{
+              position: 'relative',
+              zIndex: 1,
+              display: 'grid',
+              gridTemplateColumns: isDesktop ? '1fr' : isTabletOrLarger ? 'repeat(3, 1fr)' : '1fr',
+              gap: '12px',
+            }}
+          >
+            {featureHighlights.map((item) => (
+              <div
+                key={item.title}
                 style={{
-                  width: '100%',
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  border: fieldErrors.register_number ? '1px solid #DC2626' : '1px solid #CBD5E1',
-                  fontSize: '13px',
-                  color: '#111111',
-                  boxSizing: 'border-box',
-                  outlineColor: '#1455B8',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '12px',
+                  padding: '12px 14px',
+                  borderRadius: '14px',
+                  backgroundColor: 'rgba(255, 255, 255, 0.1)',
+                  border: '1px solid rgba(255, 255, 255, 0.16)',
                 }}
-              />
-              {fieldErrors.register_number && (
+              >
                 <span
-                  id="register_number-error"
-                  role="alert"
-                  style={{ color: '#DC2626', fontSize: '12px', marginTop: '3px', display: 'block', lineHeight: 1.4 }}
-                >
-                  {fieldErrors.register_number}
-                </span>
-              )}
-            </div>
-
-            {/* Searchable College Dropdown (Requirement 3) */}
-            <div style={{ position: 'relative' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                <label
-                  htmlFor="college_search_input"
-                  style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155' }}
-                >
-                  College / Institution *
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowRequestCollegeModal(true);
-                    setCollegeRequestSuccess('');
-                    setCollegeRequestError('');
-                  }}
+                  aria-hidden="true"
                   style={{
-                    background: 'none',
-                    border: 'none',
-                    padding: 0,
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    color: '#1455B8',
-                    cursor: 'pointer',
-                    textDecoration: 'underline',
+                    width: '32px',
+                    height: '32px',
+                    borderRadius: '9px',
+                    backgroundColor: '#F5B83D',
+                    color: '#0B2E6F',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '16px',
+                    flexShrink: 0,
                   }}
                 >
-                  Institution not listed?
+                  {item.icon}
+                </span>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#FFFFFF', marginBottom: '2px' }}>
+                    {item.title}
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: '#DBEAFE', lineHeight: 1.4 }}>{item.desc}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {!isDesktop && (
+            <div
+              style={{
+                position: 'relative',
+                zIndex: 1,
+                fontSize: '11.5px',
+                color: '#FEF3C7',
+                backgroundColor: 'rgba(15, 23, 42, 0.28)',
+                borderRadius: '8px',
+                padding: '8px 12px',
+              }}
+            >
+              Note: Live exams require a laptop or desktop browser (min 1024px wide). Registration and account setup work cleanly on any screen size.
+            </div>
+          )}
+        </aside>
+
+        {/* RIGHT REGISTRATION / SIGN IN / RECOVER SESSION CARD */}
+        <section
+          data-testid="registration-right-panel"
+          style={{
+            backgroundColor: '#FFFFFF',
+            padding: isDesktop ? '32px 36px' : isTabletOrLarger ? '28px 24px' : '20px 16px',
+            borderRadius: isDesktop
+              ? '0 24px 24px 0'
+              : isTabletOrLarger
+                ? '0 0 24px 24px'
+                : '0 0 16px 16px',
+            boxSizing: 'border-box',
+            minWidth: 0,
+          }}
+        >
+          {/* Unified 3-Tab Navigation Header */}
+          <div
+            role="tablist"
+            aria-label="Portal Navigation Tabs"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+              backgroundColor: '#F1F5F9',
+              padding: '4px',
+              borderRadius: '12px',
+              gap: '4px',
+              marginBottom: '22px',
+            }}
+          >
+            {(
+              [
+                { key: 'register', label: 'Registration' },
+                { key: 'login', label: 'Sign In' },
+                { key: 'recover', label: 'Recover Session' },
+              ] as const
+            ).map((tab) => {
+              const isActive = activeAuthTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => switchAuthTab(tab.key)}
+                  style={{
+                    height: '40px',
+                    padding: '0 8px',
+                    borderRadius: '9px',
+                    border: 'none',
+                    fontSize: isTabletOrLarger ? '13px' : '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    backgroundColor: isActive ? '#0D52D6' : 'transparent',
+                    color: isActive ? '#FFFFFF' : '#475569',
+                    boxShadow: isActive ? '0 2px 6px rgba(13, 82, 214, 0.25)' : 'none',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  {tab.label}
                 </button>
+              );
+            })}
+          </div>
+
+          {/* ─── TAB 1: REGISTRATION FORM ─────────────────────────────────── */}
+          {activeAuthTab === 'register' && (
+            <>
+              <div style={{ marginBottom: '18px' }}>
+                <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 4px 0' }}>
+                  Student Registration
+                </h2>
+                <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>
+                  Complete your academic profile to access your eligible assessment round.
+                </p>
               </div>
 
-              {(formData.college_id || formData.college) ? (
+              {resolvedInfo && (
                 <div
                   style={{
+                    padding: '10px 14px',
+                    backgroundColor: '#EFF6FF',
+                    border: '1px solid #BFDBFE',
+                    borderRadius: '10px',
+                    marginBottom: '16px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    border: '1.5px solid #1455B8',
-                    backgroundColor: '#EFF6FF',
-                    fontSize: '13px',
-                    color: '#0B2E6F',
-                    fontWeight: 600,
+                    gap: '8px',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
-                    <span style={{ fontSize: '14px' }}>🏛️</span>
-                    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {formData.college || colleges.find((c) => c.id === formData.college_id)?.name || 'Selected Institution'}
-                    </span>
+                  <div>
+                    <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase' }}>
+                      {resolvedInfo.type === 'DRIVE' || resolvedInfo.type === 'DRIVE_INVITATION'
+                        ? 'Recruitment Drive Attached'
+                        : 'Special Access Invite'}
+                    </div>
+                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>
+                      {resolvedInfo.name} ({resolvedInfo.code})
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleClearCollege}
-                    title="Change College"
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: '#64748B',
-                      cursor: 'pointer',
-                      fontSize: '16px',
-                      padding: '0 4px',
-                      lineHeight: 1,
-                    }}
-                  >
-                    ✕
-                  </button>
+                  <span style={{ fontSize: '12px', color: '#16A34A', fontWeight: 700 }}>✓ Active</span>
                 </div>
-              ) : (
+              )}
+
+              {error && (
+                <div
+                  role="alert"
+                  style={{
+                    backgroundColor: '#FEF2F2',
+                    border: '1px solid #FECACA',
+                    color: '#991B1B',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    fontSize: '13px',
+                    lineHeight: 1.5,
+                    marginBottom: '16px',
+                  }}
+                >
+                  <strong>Registration Notice:</strong> {error}
+                </div>
+              )}
+
+              <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 <div>
+                  <h3 style={sectionTitleStyle}>Personal Details</h3>
                   <div
                     style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      border: fieldErrors.college_id || fieldErrors.college ? '1px solid #DC2626' : isCollegeDropdownOpen ? '1.5px solid #1455B8' : '1px solid #CBD5E1',
-                      borderRadius: '8px',
-                      backgroundColor: collegesLoading ? '#F8FAFC' : '#FFFFFF',
-                      padding: '2px 8px',
+                      display: 'grid',
+                      gridTemplateColumns: isTabletOrLarger ? 'repeat(2, minmax(0, 1fr))' : '1fr',
+                      gap: '14px',
                     }}
                   >
-                    <span style={{ fontSize: '13px', color: '#94A3B8', marginRight: '6px' }}>🔍</span>
-                    <input
-                      id="college_search_input"
-                      type="text"
-                      placeholder={collegesLoading ? 'Loading enrolled institutions...' : 'Search and select your college...'}
-                      value={collegeSearch}
-                      disabled={collegesLoading}
-                      onFocus={() => setIsCollegeDropdownOpen(true)}
-                      onChange={(e) => {
-                        setCollegeSearch(e.target.value);
-                        setIsCollegeDropdownOpen(true);
-                      }}
-                      style={{
-                        width: '100%',
-                        padding: '7px 0',
-                        border: 'none',
-                        outline: 'none',
-                        fontSize: '13px',
-                        color: '#111111',
-                        backgroundColor: 'transparent',
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setIsCollegeDropdownOpen(!isCollegeDropdownOpen)}
-                      style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: '4px' }}
-                    >
-                      {isCollegeDropdownOpen ? '▲' : '▼'}
-                    </button>
-                  </div>
+                    {/* Full Name */}
+                    <div>
+                      <label htmlFor="full_name" style={labelStyle}>
+                        <span>Full Name *</span>
+                        <span style={{ fontSize: '11px', color: '#94A3B8', fontWeight: 500 }}>
+                          {formData.full_name.length}/50
+                        </span>
+                      </label>
+                      <input
+                        id="full_name"
+                        name="full_name"
+                        type="text"
+                        required
+                        maxLength={50}
+                        value={formData.full_name}
+                        onChange={handleChange}
+                        onBlur={() => handleBlur('full_name')}
+                        placeholder="e.g. Aditi Sharma"
+                        aria-invalid={Boolean(fieldErrors.full_name)}
+                        style={getInputStyle(Boolean(fieldErrors.full_name))}
+                      />
+                      {fieldErrors.full_name && (
+                        <span id="full_name-error" role="alert" style={fieldErrStyle}>
+                          {fieldErrors.full_name}
+                        </span>
+                      )}
+                    </div>
 
-                  {isCollegeDropdownOpen && (
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: '100%',
-                        left: 0,
-                        right: 0,
-                        zIndex: 100,
-                        marginTop: '4px',
-                        maxHeight: '220px',
-                        overflowY: 'auto',
-                        backgroundColor: '#FFFFFF',
-                        border: '1px solid #CBD5E1',
-                        borderRadius: '8px',
-                        boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)',
-                      }}
-                    >
-                      {collegesLoading ? (
-                        <div style={{ padding: '12px', textAlign: 'center', color: '#64748B', fontSize: '12px' }}>
-                          Loading enrolled colleges...
-                        </div>
-                      ) : colleges.length === 0 ? (
-                        <div style={{ padding: '14px', textAlign: 'center', color: '#64748B', fontSize: '12px' }}>
-                          <div>No registered institutions found.</div>
+                    {/* Register / Roll Number */}
+                    <div>
+                      <label htmlFor="register_number" style={labelStyle}>
+                        <span>Register / Roll Number *</span>
+                        <span style={{ fontSize: '11px', color: '#94A3B8', fontWeight: 500 }}>
+                          {formData.register_number.length}/25
+                        </span>
+                      </label>
+                      <input
+                        id="register_number"
+                        name="register_number"
+                        type="text"
+                        required
+                        maxLength={25}
+                        value={formData.register_number}
+                        onChange={handleChange}
+                        onBlur={() => handleBlur('register_number')}
+                        placeholder="e.g. 721721U101"
+                        aria-invalid={Boolean(fieldErrors.register_number)}
+                        style={getInputStyle(Boolean(fieldErrors.register_number))}
+                      />
+                      {fieldErrors.register_number && (
+                        <span id="register_number-error" role="alert" style={fieldErrStyle}>
+                          {fieldErrors.register_number}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* College / Institution Dropdown (Aligned Height & Icon Placement - BUG-005) */}
+                    <div style={{ position: 'relative' }}>
+                      <label htmlFor="college_search_input" style={labelStyle}>
+                        <span>College / Institution *</span>
+                      </label>
+
+                      {selectedCollegeName ? (
+                        <div
+                          style={{
+                            height: '44px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: '0 12px',
+                            borderRadius: '10px',
+                            border: '1.5px solid #0D52D6',
+                            backgroundColor: '#EFF6FF',
+                            fontSize: '13.5px',
+                            color: '#0B2E6F',
+                            fontWeight: 600,
+                            boxSizing: 'border-box',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                            <span aria-hidden="true">🏛️</span>
+                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {selectedCollegeName}
+                            </span>
+                          </div>
                           <button
                             type="button"
-                            onClick={() => {
-                              setShowRequestCollegeModal(true);
-                              setIsCollegeDropdownOpen(false);
-                            }}
+                            onClick={handleClearCollege}
+                            title="Change College"
+                            aria-label="Clear selected college"
                             style={{
-                              marginTop: '6px',
                               background: 'none',
                               border: 'none',
-                              color: '#1455B8',
-                              fontWeight: 600,
+                              color: '#475569',
                               cursor: 'pointer',
-                              textDecoration: 'underline',
-                              fontSize: '12px',
+                              fontSize: '15px',
+                              padding: '0 4px',
+                              lineHeight: 1,
+                              flexShrink: 0,
                             }}
                           >
-                            Request to add your institution
+                            ✕
                           </button>
                         </div>
                       ) : (
-                        (() => {
-                          const filtered = colleges.filter((c) => {
-                            if (!collegeSearch.trim()) return true;
-                            const term = collegeSearch.toLowerCase();
-                            return (
-                              (c.name || '').toLowerCase().includes(term) ||
-                              (c.code || '').toLowerCase().includes(term) ||
-                              (c.location && (c.location || '').toLowerCase().includes(term))
-                            );
-                          });
-
-                          if (filtered.length === 0) {
-                            return (
-                              <div style={{ padding: '14px', textAlign: 'center', color: '#64748B', fontSize: '12px' }}>
-                                <div>No institution matching "{collegeSearch}"</div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setShowRequestCollegeModal(true);
-                                    setRequestCollegeForm((prev) => ({ ...prev, institution_name: collegeSearch.trim() }));
-                                    setIsCollegeDropdownOpen(false);
-                                  }}
-                                  style={{
-                                    marginTop: '6px',
-                                    background: 'none',
-                                    border: 'none',
-                                    color: '#1455B8',
-                                    fontWeight: 600,
-                                    cursor: 'pointer',
-                                    textDecoration: 'underline',
-                                    fontSize: '12px',
-                                  }}
-                                >
-                                  Request to add "{collegeSearch}"
-                                </button>
-                              </div>
-                            );
-                          }
-
-                          return filtered.map((col) => (
-                            <div
-                              key={col.id}
-                              onClick={() => handleSelectCollege(col)}
-                              style={{
-                                padding: '10px 12px',
-                                borderBottom: '1px solid #F1F5F9',
-                                cursor: 'pointer',
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                transition: 'background-color 0.1s ease',
+                        <div>
+                          <div
+                            style={{
+                              height: '44px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              border:
+                                fieldErrors.college_id || fieldErrors.college
+                                  ? '1.5px solid #DC2626'
+                                  : isCollegeDropdownOpen
+                                    ? '1.5px solid #0D52D6'
+                                    : '1px solid #CBD5E1',
+                              borderRadius: '10px',
+                              backgroundColor: collegesLoading ? '#F8FAFC' : '#FFFFFF',
+                              padding: '0 10px',
+                              boxSizing: 'border-box',
+                            }}
+                          >
+                            <span aria-hidden="true" style={{ fontSize: '13px', color: '#94A3B8', marginRight: '8px', flexShrink: 0 }}>
+                              🔍
+                            </span>
+                            <input
+                              id="college_search_input"
+                              type="text"
+                              placeholder={collegesLoading ? 'Loading institutions...' : 'Search and select college...'}
+                              value={collegeSearch}
+                              disabled={collegesLoading}
+                              onFocus={() => setIsCollegeDropdownOpen(true)}
+                              onChange={(e) => {
+                                setCollegeSearch(e.target.value);
+                                setIsCollegeDropdownOpen(true);
                               }}
-                              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#F0F7FF')}
-                              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+                              style={{
+                                width: '100%',
+                                height: '100%',
+                                border: 'none',
+                                outline: 'none',
+                                fontSize: '13.5px',
+                                color: '#0F172A',
+                                backgroundColor: 'transparent',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              aria-label="Toggle college dropdown"
+                              onClick={() => setIsCollegeDropdownOpen(!isCollegeDropdownOpen)}
+                              style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: '4px', flexShrink: 0 }}
                             >
-                              <div>
-                                <div style={{ fontWeight: 600, fontSize: '13px', color: '#0F172A' }}>
-                                  {col.name}
+                              {isCollegeDropdownOpen ? '▲' : '▼'}
+                            </button>
+                          </div>
+
+                          {isCollegeDropdownOpen && (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                top: '68px',
+                                left: 0,
+                                right: 0,
+                                zIndex: 100,
+                                maxHeight: '220px',
+                                overflowY: 'auto',
+                                backgroundColor: '#FFFFFF',
+                                border: '1px solid #CBD5E1',
+                                borderRadius: '10px',
+                                boxShadow: '0 12px 24px -4px rgba(15, 23, 42, 0.16)',
+                              }}
+                            >
+                              {collegesLoading ? (
+                                <div style={{ padding: '12px', textAlign: 'center', color: '#64748B', fontSize: '12.5px' }}>
+                                  Loading institutions...
                                 </div>
-                                <div style={{ fontSize: '11px', color: '#64748B', marginTop: '2px' }}>
-                                  Code: <strong>{col.code}</strong> {col.location ? `• ${col.location}` : ''}
-                                </div>
-                              </div>
-                              <span style={{ fontSize: '11px', fontWeight: 600, color: '#1455B8', backgroundColor: '#EFF6FF', padding: '2px 6px', borderRadius: '4px' }}>
-                                Select
-                              </span>
+                              ) : (
+                                (() => {
+                                  const filtered = colleges.filter((c) => {
+                                    if (!collegeSearch.trim()) return true;
+                                    const term = collegeSearch.toLowerCase();
+                                    return (
+                                      (c.name || '').toLowerCase().includes(term) ||
+                                      (c.code || '').toLowerCase().includes(term) ||
+                                      (c.location && c.location.toLowerCase().includes(term))
+                                    );
+                                  });
+                                  if (filtered.length === 0) {
+                                    return (
+                                      <div style={{ padding: '12px', textAlign: 'center', color: '#64748B', fontSize: '12.5px' }}>
+                                        No institution matching "{collegeSearch}"
+                                      </div>
+                                    );
+                                  }
+                                  return filtered.map((col) => (
+                                    <div
+                                      key={col.id}
+                                      onClick={() => handleSelectCollege(col)}
+                                      style={{
+                                        padding: '10px 12px',
+                                        borderBottom: '1px solid #F1F5F9',
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                      }}
+                                    >
+                                      <div>
+                                        <div style={{ fontWeight: 600, fontSize: '13px', color: '#0F172A' }}>{col.name}</div>
+                                        <div style={{ fontSize: '11px', color: '#64748B' }}>
+                                          Code: <strong>{col.code}</strong>
+                                          {col.location ? ` · ${col.location}` : ''}
+                                        </div>
+                                      </div>
+                                      <span style={{ fontSize: '11px', fontWeight: 700, color: '#0D52D6' }}>Select</span>
+                                    </div>
+                                  ));
+                                })()
+                              )}
                             </div>
-                          ));
-                        })()
+                          )}
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
+                        {(fieldErrors.college_id || fieldErrors.college) ? (
+                          <span id="college_id-error" role="alert" style={{ ...fieldErrStyle, marginTop: 0 }}>
+                            {fieldErrors.college_id || fieldErrors.college}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowRequestCollegeModal(true);
+                            setCollegeRequestSuccess('');
+                            setCollegeRequestError('');
+                          }}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            color: '#0D52D6',
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                          }}
+                        >
+                          Institution not listed?
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* College Email */}
+                    <div>
+                      <label htmlFor="email" style={labelStyle}>
+                        <span>College Email *</span>
+                      </label>
+                      <input
+                        id="email"
+                        name="email"
+                        type="email"
+                        required
+                        maxLength={254}
+                        value={formData.email}
+                        onChange={handleChange}
+                        onBlur={() => handleBlur('email')}
+                        placeholder="student@college.edu"
+                        aria-invalid={Boolean(fieldErrors.email)}
+                        style={getInputStyle(Boolean(fieldErrors.email))}
+                      />
+                      {fieldErrors.email && (
+                        <span id="email-error" role="alert" style={fieldErrStyle}>
+                          {fieldErrors.email}
+                        </span>
                       )}
                     </div>
-                  )}
+
+                    {/* Dependent Department Dropdown (Part 5.3) */}
+                    <div>
+                      <label htmlFor="department_id" style={labelStyle}>
+                        <span>Department / Course *</span>
+                      </label>
+                      {!formData.college_id ? (
+                        <select
+                          id="department_id"
+                          disabled
+                          value=""
+                          style={{ ...getInputStyle(false), backgroundColor: '#F8FAFC', color: '#94A3B8' }}
+                        >
+                          <option value="">Select college first</option>
+                        </select>
+                      ) : departmentsLoading ? (
+                        <select
+                          id="department_id"
+                          disabled
+                          value=""
+                          style={{ ...getInputStyle(false), backgroundColor: '#F8FAFC', color: '#64748B' }}
+                        >
+                          <option value="">Loading departments...</option>
+                        </select>
+                      ) : departments.length > 0 ? (
+                        <select
+                          id="department_id"
+                          name="department_id"
+                          value={formData.department_id ? String(formData.department_id) : ''}
+                          onChange={handleChange}
+                          onBlur={() => handleBlur('department_id')}
+                          aria-invalid={Boolean(fieldErrors.department_id)}
+                          style={getInputStyle(Boolean(fieldErrors.department_id))}
+                        >
+                          <option value="">Select department...</option>
+                          {departments.map((d) => (
+                            <option key={d.id} value={String(d.id)}>
+                              {d.name}
+                              {d.code ? ` (${d.code})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          id="department"
+                          name="department"
+                          type="text"
+                          required
+                          maxLength={100}
+                          value={formData.department || ''}
+                          onChange={handleChange}
+                          onBlur={() => handleBlur('department')}
+                          placeholder="e.g. Computer Science & Engineering"
+                          aria-invalid={Boolean(fieldErrors.department)}
+                          style={getInputStyle(Boolean(fieldErrors.department))}
+                        />
+                      )}
+                      {departmentsError && (
+                        <span role="alert" style={fieldErrStyle}>{departmentsError}</span>
+                      )}
+                      {(fieldErrors.department_id || fieldErrors.department) && (
+                        <span role="alert" style={fieldErrStyle}>
+                          {fieldErrors.department_id || fieldErrors.department}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Dependent Section Dropdown (Part 5.3) */}
+                    <div>
+                      <label htmlFor="section_id" style={labelStyle}>
+                        <span>
+                          Section {sections.length > 0 ? '*' : '(Optional)'}
+                        </span>
+                      </label>
+                      {!formData.department_id ? (
+                        <select
+                          id="section_id"
+                          disabled
+                          value=""
+                          style={{ ...getInputStyle(false), backgroundColor: '#F8FAFC', color: '#94A3B8' }}
+                        >
+                          <option value="">
+                            {departments.length === 0 && formData.college_id
+                              ? 'No sections required'
+                              : 'Select department first'}
+                          </option>
+                        </select>
+                      ) : sectionsLoading ? (
+                        <select
+                          id="section_id"
+                          disabled
+                          value=""
+                          style={{ ...getInputStyle(false), backgroundColor: '#F8FAFC', color: '#64748B' }}
+                        >
+                          <option value="">Loading sections...</option>
+                        </select>
+                      ) : sections.length > 0 ? (
+                        <select
+                          id="section_id"
+                          name="section_id"
+                          value={formData.section_id ? String(formData.section_id) : ''}
+                          onChange={handleChange}
+                          onBlur={() => handleBlur('section_id')}
+                          aria-invalid={Boolean(fieldErrors.section_id)}
+                          style={getInputStyle(Boolean(fieldErrors.section_id))}
+                        >
+                          <option value="">Select section...</option>
+                          {sections.map((sec) => (
+                            <option key={sec.id} value={String(sec.id)}>
+                              {sec.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <select
+                          id="section_id"
+                          disabled
+                          value=""
+                          style={{ ...getInputStyle(false), backgroundColor: '#F8FAFC', color: '#64748B' }}
+                        >
+                          <option value="">No sections configured (Optional)</option>
+                        </select>
+                      )}
+                      {sectionsError && <span role="alert" style={fieldErrStyle}>{sectionsError}</span>}
+                      {fieldErrors.section_id && (
+                        <span role="alert" style={fieldErrStyle}>{fieldErrors.section_id}</span>
+                      )}
+                    </div>
+
+                    {/* Year of Study */}
+                    <div>
+                      <label htmlFor="year_of_study" style={labelStyle}>
+                        <span>Year of Study *</span>
+                      </label>
+                      <select
+                        id="year_of_study"
+                        name="year_of_study"
+                        value={formData.year_of_study}
+                        onChange={handleChange}
+                        style={getInputStyle(false)}
+                      >
+                        <option value="1st Year">1st Year</option>
+                        <option value="2nd Year">2nd Year</option>
+                        <option value="3rd Year">3rd Year</option>
+                        <option value="Final Year">Final Year</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Contact Information Section (Strict 10-digit mobile - BUG-006) */}
+                <div>
+                  <h3 style={sectionTitleStyle}>Contact Information</h3>
+                  <div>
+                    <label htmlFor="phone_number" style={labelStyle}>
+                      <span>Mobile Phone Number *</span>
+                      <span style={{ fontSize: '11px', color: '#94A3B8', fontWeight: 500 }}>
+                        {formData.phone_number.length}/10 digits
+                      </span>
+                    </label>
+                    <input
+                      id="phone_number"
+                      name="phone_number"
+                      type="tel"
+                      inputMode="numeric"
+                      pattern="[0-9]{10}"
+                      required
+                      maxLength={10}
+                      value={formData.phone_number}
+                      onChange={handleChange}
+                      onPaste={handlePhonePaste}
+                      onBlur={() => handleBlur('phone_number')}
+                      placeholder="10-digit Indian mobile number (e.g. 9876543210)"
+                      aria-invalid={Boolean(fieldErrors.phone_number)}
+                      style={getInputStyle(Boolean(fieldErrors.phone_number))}
+                    />
+                    {fieldErrors.phone_number && (
+                      <span id="phone_number-error" role="alert" style={fieldErrStyle}>
+                        {fieldErrors.phone_number}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Optional Drive / Event Access Code (Retained cleanly per BUG-004 & Mockup) */}
+                <div
+                  style={{
+                    backgroundColor: '#F8FAFC',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: '12px',
+                    padding: '14px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <label htmlFor="drive_code_input" style={{ fontSize: '12px', fontWeight: 700, color: '#334155' }}>
+                      Drive / Event Access Code{' '}
+                      <span style={{ fontWeight: 500, color: '#64748B' }}>(Optional)</span>
+                    </label>
+                    {eightDigitCode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEightDigitCode('');
+                          setDriveCode('');
+                          setResolvedInfo(null);
+                        }}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#DC2626',
+                          fontSize: '11.5px',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          padding: 0,
+                        }}
+                      >
+                        Clear Code
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="drive_code_input"
+                    type="text"
+                    maxLength={24}
+                    placeholder="e.g. 84920147 (optional)"
+                    value={eightDigitCode}
+                    onChange={(e) => {
+                      const val = e.target.value.trim();
+                      setEightDigitCode(val);
+                      setDriveCode(val);
+                    }}
+                    style={{
+                      ...getInputStyle(false),
+                      border: eightDigitCode ? '1.5px solid #0D52D6' : '1px solid #CBD5E1',
+                      fontWeight: eightDigitCode ? 700 : 400,
+                    }}
+                  />
+                  <span style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'block' }}>
+                    {eightDigitCode
+                      ? '✓ Your registration will be linked to this drive / event.'
+                      : 'Leave blank to register directly for assessments assigned to your college.'}
+                  </span>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  style={{
+                    width: '100%',
+                    height: '46px',
+                    background: loading ? '#94A3B8' : 'linear-gradient(135deg, #0B2E6F 0%, #0D52D6 100%)',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: '10px',
+                    fontSize: '14.5px',
+                    fontWeight: 700,
+                    cursor: loading ? 'not-allowed' : 'pointer',
+                    boxShadow: loading ? 'none' : '0 6px 16px rgba(13, 82, 214, 0.25)',
+                  }}
+                >
+                  {loading ? 'Validating Registration...' : 'Register & Continue to Assessment →'}
+                </button>
+              </form>
+
+              {/* Consistent Footer Navigation Links */}
+              <div
+                style={{
+                  marginTop: '18px',
+                  paddingTop: '14px',
+                  borderTop: '1px solid #E2E8F0',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  fontSize: '12.5px',
+                  color: '#64748B',
+                }}
+              >
+                <span>
+                  Already registered?{' '}
+                  <button
+                    type="button"
+                    onClick={() => switchAuthTab('login')}
+                    style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline' }}
+                  >
+                    Sign In
+                  </button>
+                </span>
+                <span>
+                  Facing an issue?{' '}
+                  <button
+                    type="button"
+                    onClick={() => switchAuthTab('recover')}
+                    style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline' }}
+                  >
+                    Recover Session
+                  </button>
+                </span>
+              </div>
+            </>
+          )}
+
+          {/* ─── TAB 2: SIGN IN (Aligned to Portal Card - BUG-002) ────────── */}
+          {activeAuthTab === 'login' && (
+            <div data-testid="signin-tab-panel">
+              <div style={{ marginBottom: '20px' }}>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    padding: '4px 10px',
+                    borderRadius: '9999px',
+                    backgroundColor: '#EFF6FF',
+                    color: '#0D52D6',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    textTransform: 'uppercase',
+                    marginBottom: '8px',
+                  }}
+                >
+                  Returning Candidate
+                </span>
+                <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 4px 0' }}>
+                  Sign In to Your Assessment
+                </h2>
+                <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>
+                  Enter your registered credentials to access or continue your eligible assessment round.
+                </p>
+              </div>
+
+              {loginError && (
+                <div
+                  role="alert"
+                  style={{
+                    backgroundColor: '#FEF2F2',
+                    border: '1px solid #FECACA',
+                    color: '#991B1B',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    fontSize: '13px',
+                    lineHeight: 1.5,
+                    marginBottom: '16px',
+                  }}
+                >
+                  <strong>Sign-In Notice:</strong> {loginError}
                 </div>
               )}
 
-              {(fieldErrors.college_id || fieldErrors.college) && (
-                <span
-                  id="college_id-error"
-                  role="alert"
-                  style={{ color: '#DC2626', fontSize: '12px', marginTop: '3px', display: 'block', lineHeight: 1.4 }}
-                >
-                  {fieldErrors.college_id || fieldErrors.college}
-                </span>
-              )}
-            </div>
-          </div>
+              <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div>
+                  <label htmlFor="login_register_number" style={labelStyle}>
+                    <span>Register / Roll Number *</span>
+                  </label>
+                  <input
+                    id="login_register_number"
+                    type="text"
+                    placeholder="e.g. CB.EN.U4CSE21001"
+                    value={loginRegNumber}
+                    onChange={(e) => setLoginRegNumber(e.target.value)}
+                    style={getInputStyle(false)}
+                  />
+                </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-            <div>
-              <label
-                htmlFor="email"
-                style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}
-              >
-                College Email *
-              </label>
-              <input
-                id="email"
-                name="email"
-                type="email"
-                required
-                maxLength={254}
-                value={formData.email}
-                onChange={handleChange}
-                onBlur={() => handleBlur('email')}
-                placeholder="student@college.edu"
-                aria-invalid={Boolean(fieldErrors.email)}
-                aria-describedby={fieldErrors.email ? 'email-error' : undefined}
-                style={{
-                  width: '100%',
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  border: fieldErrors.email ? '1px solid #DC2626' : '1px solid #CBD5E1',
-                  fontSize: '13px',
-                  color: '#111111',
-                  boxSizing: 'border-box',
-                  outlineColor: '#1455B8',
-                }}
-              />
-              {fieldErrors.email && (
-                <span
-                  id="email-error"
-                  role="alert"
-                  style={{ color: '#DC2626', fontSize: '12px', marginTop: '3px', display: 'block', lineHeight: 1.4 }}
-                >
-                  {fieldErrors.email}
-                </span>
-              )}
-            </div>
+                <div>
+                  <label htmlFor="login_email" style={labelStyle}>
+                    <span>Registered College Email *</span>
+                  </label>
+                  <input
+                    id="login_email"
+                    type="email"
+                    placeholder="e.g. student@college.edu"
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    style={getInputStyle(false)}
+                  />
+                </div>
 
-            <div>
-              <label
-                htmlFor="department"
-                style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}
-              >
-                Department / Course *
-              </label>
-              <input
-                id="department"
-                name="department"
-                type="text"
-                required
-                maxLength={100}
-                value={formData.department}
-                onChange={handleChange}
-                onBlur={() => handleBlur('department')}
-                placeholder="e.g. B.Tech CSE / IT"
-                aria-invalid={Boolean(fieldErrors.department)}
-                aria-describedby={fieldErrors.department ? 'department-error' : undefined}
-                style={{
-                  width: '100%',
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  border: fieldErrors.department ? '1px solid #DC2626' : '1px solid #CBD5E1',
-                  fontSize: '13px',
-                  color: '#111111',
-                  boxSizing: 'border-box',
-                  outlineColor: '#1455B8',
-                }}
-              />
-              {fieldErrors.department && (
-                <span
-                  id="department-error"
-                  role="alert"
-                  style={{ color: '#DC2626', fontSize: '12px', marginTop: '3px', display: 'block', lineHeight: 1.4 }}
+                <button
+                  type="submit"
+                  disabled={loginLoading}
+                  style={{
+                    width: '100%',
+                    height: '46px',
+                    background: loginLoading ? '#94A3B8' : 'linear-gradient(135deg, #0B2E6F 0%, #0D52D6 100%)',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: '10px',
+                    fontSize: '14.5px',
+                    fontWeight: 700,
+                    cursor: loginLoading ? 'not-allowed' : 'pointer',
+                    marginTop: '4px',
+                  }}
                 >
-                  {fieldErrors.department}
-                </span>
-              )}
-            </div>
-          </div>
+                  {loginLoading ? 'Verifying Credentials...' : 'Sign In & Access Assessment →'}
+                </button>
+              </form>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-            <div>
-              <label
-                htmlFor="year_of_study"
-                style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}
-              >
-                Year of Study *
-              </label>
-              <select
-                id="year_of_study"
-                name="year_of_study"
-                value={formData.year_of_study}
-                onChange={handleChange}
+              <div
                 style={{
-                  width: '100%',
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  border: '1px solid #CBD5E1',
-                  fontSize: '13px',
-                  color: '#111111',
-                  boxSizing: 'border-box',
-                  backgroundColor: '#FFFFFF',
-                  outlineColor: '#1455B8',
+                  marginTop: '20px',
+                  paddingTop: '14px',
+                  borderTop: '1px solid #E2E8F0',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  fontSize: '12.5px',
+                  color: '#64748B',
                 }}
               >
-                <option value="1st Year">1st Year</option>
-                <option value="2nd Year">2nd Year</option>
-                <option value="3rd Year">3rd Year</option>
-                <option value="Final Year">Final Year</option>
-              </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor="phone_number"
-                style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}
-              >
-                Mobile Phone Number *
-              </label>
-              <input
-                id="phone_number"
-                name="phone_number"
-                type="tel"
-                required
-                maxLength={15}
-                value={formData.phone_number}
-                onChange={handleChange}
-                onBlur={() => handleBlur('phone_number')}
-                placeholder="10-digit mobile number"
-                aria-invalid={Boolean(fieldErrors.phone_number)}
-                aria-describedby={fieldErrors.phone_number ? 'phone_number-error' : undefined}
-                style={{
-                  width: '100%',
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  border: fieldErrors.phone_number ? '1px solid #DC2626' : '1px solid #CBD5E1',
-                  fontSize: '13px',
-                  color: '#111111',
-                  boxSizing: 'border-box',
-                  outlineColor: '#1455B8',
-                }}
-              />
-              {fieldErrors.phone_number && (
-                <span
-                  id="phone_number-error"
-                  role="alert"
-                  style={{ color: '#DC2626', fontSize: '12px', marginTop: '3px', display: 'block', lineHeight: 1.4 }}
-                >
-                  {fieldErrors.phone_number}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Drive / Event Access Code (Optional Extension) */}
-          <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '14px', marginTop: '6px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-              <label htmlFor="drive_code_input" style={{ fontSize: '12px', fontWeight: 700, color: '#334155' }}>
-                Drive / Event Access Code <span style={{ fontWeight: 400, color: '#64748B' }}>(Optional)</span>
-              </label>
-              {eightDigitCode && (
                 <button
                   type="button"
-                  onClick={() => { setEightDigitCode(''); setDriveCode(''); setResolvedInfo(null); }}
-                  style={{ background: 'none', border: 'none', color: '#DC2626', fontSize: '11px', fontWeight: 600, cursor: 'pointer', padding: 0 }}
+                  onClick={() => switchAuthTab('register')}
+                  style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer' }}
                 >
-                  Clear Code
+                  ← New Candidate Registration
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => switchAuthTab('recover')}
+                  style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Interrupted exam? Recover Session →
+                </button>
+              </div>
             </div>
-            <input
-              id="drive_code_input"
-              type="text"
-              maxLength={20}
-              placeholder="e.g. 84920147 (or leave blank for open college assessments)"
-              value={eightDigitCode}
-              onChange={(e) => {
-                const val = e.target.value.trim();
-                setEightDigitCode(val);
-                setDriveCode(val);
-              }}
-              style={{
-                width: '100%',
-                padding: '9px 12px',
-                borderRadius: '8px',
-                border: eightDigitCode ? '1.5px solid #1455B8' : '1px solid #CBD5E1',
-                fontSize: '13px',
-                color: '#111111',
-                fontWeight: eightDigitCode ? 700 : 400,
-                letterSpacing: eightDigitCode ? '1px' : 'normal',
-                boxSizing: 'border-box',
-                outlineColor: '#1455B8',
-                backgroundColor: '#FFFFFF',
-              }}
-            />
-            <span style={{ fontSize: '11px', color: '#64748B', marginTop: '4px', display: 'block' }}>
-              {eightDigitCode
-                ? '✓ Your registration will be attached to this recruitment drive.'
-                : 'Leave blank to register directly for assessments assigned to your institution.'}
-            </span>
-          </div>
+          )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            style={{
-              marginTop: '10px',
-              padding: '12px 20px',
-              background: loading
-                ? '#9CA3AF'
-                : 'linear-gradient(135deg, #0B2E6F 0%, #1455B8 100%)',
-              color: '#FFFFFF',
-              border: 'none',
-              borderRadius: '8px',
-              fontSize: '14px',
-              fontWeight: 700,
-              cursor: loading ? 'not-allowed' : 'pointer',
-              boxShadow: loading ? 'none' : '0 4px 12px rgba(11, 46, 111, 0.22)',
-              transition: 'all 0.15s ease',
-            }}
-          >
-            {loading ? 'Validating Registration...' : 'Register & Continue to Assessment →'}
-          </button>
-        </form>
-        )}
-        </div>
+          {/* ─── TAB 3: RECOVER SESSION (Aligned + Fixed URL - BUG-003 & Part 4) */}
+          {activeAuthTab === 'recover' && (
+            <div data-testid="recover-tab-panel">
+              <div style={{ marginBottom: '20px' }}>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    padding: '4px 10px',
+                    borderRadius: '9999px',
+                    backgroundColor: '#FEF3C7',
+                    border: '1px solid #FCD34D',
+                    color: '#92400E',
+                    fontSize: '11px',
+                    fontWeight: 800,
+                    textTransform: 'uppercase',
+                    marginBottom: '8px',
+                  }}
+                >
+                  Emergency Session Recovery
+                </span>
+                <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 4px 0' }}>
+                  Recover In-Flight Attempt
+                </h2>
+                <p style={{ fontSize: '13px', color: '#64748B', margin: 0, lineHeight: 1.5 }}>
+                  If your test was interrupted by disconnection or accidental closure, verify your details to restore your attempt, saved answers, and remaining server time.
+                </p>
+              </div>
 
-        {/* Institution Addition Request Modal (Requirement 3) */}
-        {showRequestCollegeModal && (
+              {recoveryError && (
+                <div
+                  role="alert"
+                  style={{
+                    backgroundColor: '#FEF2F2',
+                    border: '1px solid #FECACA',
+                    color: '#991B1B',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    fontSize: '13px',
+                    lineHeight: 1.5,
+                    marginBottom: '16px',
+                  }}
+                >
+                  <strong>Recovery Notice:</strong> {recoveryError}
+                </div>
+              )}
+
+              <form onSubmit={handleRecoverySubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div>
+                  <label htmlFor="recover_register_number" style={labelStyle}>
+                    <span>Register / Roll Number *</span>
+                  </label>
+                  <input
+                    id="recover_register_number"
+                    type="text"
+                    value={recoveryRegNumber}
+                    onChange={(e) => setRecoveryRegNumber(e.target.value)}
+                    placeholder="e.g. 910021104001"
+                    required
+                    style={getInputStyle(false)}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="recover_verification_factor" style={labelStyle}>
+                    <span>Verification Factor (Email or Mobile Phone) *</span>
+                  </label>
+                  <input
+                    id="recover_verification_factor"
+                    type="text"
+                    value={recoveryVerification}
+                    onChange={(e) => setRecoveryVerification(e.target.value)}
+                    placeholder="Enter registered email or 10-digit mobile number"
+                    required
+                    style={getInputStyle(false)}
+                  />
+                  <span style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'block' }}>
+                    Self-service recovery is limited to 1 time per attempt unless extra recovery is granted by an administrator.
+                  </span>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={recoveryLoading}
+                  style={{
+                    width: '100%',
+                    height: '46px',
+                    background: recoveryLoading ? '#94A3B8' : 'linear-gradient(135deg, #0B2E6F 0%, #0D52D6 100%)',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: '10px',
+                    fontSize: '14.5px',
+                    fontWeight: 700,
+                    cursor: recoveryLoading ? 'not-allowed' : 'pointer',
+                    marginTop: '4px',
+                  }}
+                >
+                  {recoveryLoading ? 'Verifying & Restoring Session...' : 'Restore Examination Session →'}
+                </button>
+              </form>
+
+              <div
+                style={{
+                  marginTop: '20px',
+                  paddingTop: '14px',
+                  borderTop: '1px solid #E2E8F0',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  fontSize: '12.5px',
+                  color: '#64748B',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => switchAuthTab('register')}
+                  style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  ← Back to Registration
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchAuthTab('login')}
+                  style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Already registered? Sign In →
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Institution Addition Request Modal */}
+      {showRequestCollegeModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: '16px',
+          }}
+        >
           <div
             style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(15, 23, 42, 0.6)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 1000,
-              padding: '16px',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '14px',
+              padding: '24px',
+              maxWidth: '460px',
+              width: '100%',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
             }}
           >
-            <div
-              style={{
-                backgroundColor: '#FFFFFF',
-                borderRadius: '12px',
-                padding: '24px',
-                maxWidth: '460px',
-                width: '100%',
-                boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-                <h3 style={{ fontSize: '16px', fontWeight: 800, color: '#0B2E6F', margin: 0 }}>
-                  Request Institution Addition
-                </h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <h3 style={{ fontSize: '16px', fontWeight: 800, color: '#0B2E6F', margin: 0 }}>
+                Request Institution Addition
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRequestCollegeModal(false)}
+                style={{ background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#64748B' }}
+              >
+                ✕
+              </button>
+            </div>
+            <p style={{ fontSize: '12.5px', color: '#64748B', lineHeight: 1.5, margin: '0 0 16px 0' }}>
+              If your college is not listed, submit your institution details for verification.
+            </p>
+            {collegeRequestSuccess ? (
+              <div style={{ padding: '12px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', color: '#065F46', fontSize: '13px' }}>
+                ✓ {collegeRequestSuccess}
                 <button
                   type="button"
                   onClick={() => setShowRequestCollegeModal(false)}
-                  style={{ background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#64748B' }}
+                  style={{ display: 'block', marginTop: '12px', padding: '7px 14px', backgroundColor: '#059669', color: '#FFFFFF', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
                 >
-                  ✕
+                  Close
                 </button>
               </div>
-
-              <p style={{ fontSize: '12.5px', color: '#64748B', lineHeight: 1.5, margin: '0 0 16px 0' }}>
-                If your university or college is not currently listed, submit your details. Our verification team will verify and enroll your institution into the platform directory.
-              </p>
-
-              {collegeRequestSuccess ? (
-                <div style={{ padding: '12px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', color: '#065F46', fontSize: '13px', marginBottom: '16px' }}>
-                  ✓ {collegeRequestSuccess}
-                  <div style={{ marginTop: '8px', fontSize: '12px', color: '#047857' }}>
-                    Tip: For immediate assessment access today, please consult your campus placement officer or select your parent affiliated campus.
+            ) : (
+              <form onSubmit={handleSubmitCollegeRequest} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {collegeRequestError && (
+                  <div style={{ padding: '10px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '6px', color: '#DC2626', fontSize: '12px' }}>
+                    {collegeRequestError}
                   </div>
+                )}
+                <div>
+                  <label style={labelStyle}>Institution Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Government College of Engineering"
+                    value={requestCollegeForm.institution_name}
+                    onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, institution_name: e.target.value })}
+                    style={getInputStyle(false)}
+                  />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: isTabletOrLarger ? '1fr 1fr' : '1fr', gap: '10px' }}>
+                  <div>
+                    <label style={labelStyle}>City / District</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Chennai"
+                      value={requestCollegeForm.city}
+                      onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, city: e.target.value })}
+                      style={getInputStyle(false)}
+                    />
+                  </div>
+                  <div>
+                    <label style={labelStyle}>State</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Tamil Nadu"
+                      value={requestCollegeForm.state}
+                      onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, state: e.target.value })}
+                      style={getInputStyle(false)}
+                    />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
                   <button
                     type="button"
                     onClick={() => setShowRequestCollegeModal(false)}
-                    style={{ marginTop: '12px', padding: '6px 14px', backgroundColor: '#059669', color: '#FFFFFF', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
+                    style={{ padding: '8px 14px', backgroundColor: '#F1F5F9', border: '1px solid #CBD5E1', borderRadius: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}
                   >
-                    Got it, Return
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submittingCollegeRequest}
+                    style={{ padding: '8px 18px', backgroundColor: '#0D52D6', color: '#FFFFFF', border: 'none', borderRadius: '8px', fontSize: '13px', fontWeight: 700, cursor: submittingCollegeRequest ? 'not-allowed' : 'pointer' }}
+                  >
+                    {submittingCollegeRequest ? 'Submitting...' : 'Submit Request'}
                   </button>
                 </div>
-              ) : (
-                <form onSubmit={handleSubmitCollegeRequest} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  {collegeRequestError && (
-                    <div style={{ padding: '10px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '6px', color: '#DC2626', fontSize: '12px' }}>
-                      {collegeRequestError}
-                    </div>
-                  )}
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                      Institution Full Name *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. Government College of Engineering"
-                      value={requestCollegeForm.institution_name}
-                      onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, institution_name: e.target.value })}
-                      style={{
-                        width: '100%',
-                        padding: '8px 12px',
-                        border: '1px solid #CBD5E1',
-                        borderRadius: '6px',
-                        fontSize: '13px',
-                        boxSizing: 'border-box',
-                      }}
-                    />
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                        City / District
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Chennai"
-                        value={requestCollegeForm.city}
-                        onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, city: e.target.value })}
-                        style={{
-                          width: '100%',
-                          padding: '8px 12px',
-                          border: '1px solid #CBD5E1',
-                          borderRadius: '6px',
-                          fontSize: '13px',
-                          boxSizing: 'border-box',
-                        }}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                        State
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Tamil Nadu"
-                        value={requestCollegeForm.state}
-                        onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, state: e.target.value })}
-                        style={{
-                          width: '100%',
-                          padding: '8px 12px',
-                          border: '1px solid #CBD5E1',
-                          borderRadius: '6px',
-                          fontSize: '13px',
-                          boxSizing: 'border-box',
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
-                    <button
-                      type="button"
-                      onClick={() => setShowRequestCollegeModal(false)}
-                      style={{ padding: '8px 14px', backgroundColor: '#F1F5F9', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={submittingCollegeRequest}
-                      style={{ padding: '8px 18px', backgroundColor: '#1455B8', color: '#FFFFFF', border: 'none', borderRadius: '6px', fontSize: '13px', fontWeight: 700, cursor: submittingCollegeRequest ? 'not-allowed' : 'pointer' }}
-                    >
-                      {submittingCollegeRequest ? 'Submitting...' : 'Submit Request'}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
+              </form>
+            )}
           </div>
-        )}
-      </div>
-  );
-}
-
-export function AssessmentRegisterPage() {
-  return (
-    <DeviceCompatibilityGate contextLabel="Candidate Registration">
-      <AssessmentRegisterPageContent />
-    </DeviceCompatibilityGate>
+        </div>
+      )}
+    </div>
   );
 }

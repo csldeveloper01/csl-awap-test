@@ -16,6 +16,8 @@ from django.utils import timezone
 from .models import (
     Candidate,
     College,
+    Department,
+    CollegeSection,
     Assessment,
     AssessmentAttempt,
     AssessmentPdfDocument,
@@ -55,6 +57,10 @@ from .admin_serializers import (
     AdminCollegeListSerializer,
     AdminCollegeDetailSerializer,
     AdminCollegeCreateUpdateSerializer,
+    AdminDepartmentSerializer,
+    AdminDepartmentCreateUpdateSerializer,
+    AdminCollegeSectionSerializer,
+    AdminCollegeSectionCreateUpdateSerializer,
     AdminAssessmentListSerializer,
     AdminAssessmentDetailSerializer,
     AdminAssessmentCreateUpdateSerializer,
@@ -438,6 +444,205 @@ class AdminCollegeDetailView(APIView):
             )
 
         return Response({"message": f"College '{name}' ({code}) deleted successfully."}, status=status.HTTP_200_OK)
+
+
+class AdminCollegeDepartmentsView(APIView):
+    """
+    Lists and creates academic Departments under a specific College.
+    Prevents duplicate department names within the same college.
+    """
+    permission_classes = [IsCSLAdminUser]
+
+    def get(self, request, college_id):
+        college = get_object_or_404(College, pk=college_id)
+        depts = (
+            Department.objects.filter(college=college)
+            .prefetch_related("sections")
+            .annotate(
+                annotated_sections_count=Count("sections", distinct=True),
+                annotated_candidates_count=Count(
+                    "candidates",
+                    filter=Q(candidates__is_simulation=False),
+                    distinct=True,
+                ),
+            )
+            .order_by("name")
+        )
+        return Response(AdminDepartmentSerializer(depts, many=True).data)
+
+    def post(self, request, college_id):
+        college = get_object_or_404(College, pk=college_id)
+        serializer = AdminDepartmentCreateUpdateSerializer(
+            data=request.data,
+            context={"college": college},
+        )
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        dept = serializer.save(college=college)
+        log_assessment_audit(
+            action=AssessmentAuditLog.Action.DEPARTMENT_CREATED,
+            entity_type="COLLEGE",
+            entity_id=str(college.id),
+            user=request.user,
+            details={"department_id": dept.id, "department_name": dept.name},
+        )
+        return Response(AdminDepartmentSerializer(dept).data, status=status.HTTP_201_CREATED)
+
+
+class AdminDepartmentDetailView(APIView):
+    """
+    Retrieve, rename, or activate/deactivate an academic Department safely.
+    """
+    permission_classes = [IsCSLAdminUser]
+
+    def get(self, request, pk):
+        dept = get_object_or_404(Department.objects.prefetch_related("sections"), pk=pk)
+        return Response(AdminDepartmentSerializer(dept).data)
+
+    def patch(self, request, pk):
+        dept = get_object_or_404(Department, pk=pk)
+        old_name = dept.name
+        serializer = AdminDepartmentCreateUpdateSerializer(
+            dept,
+            data=request.data,
+            partial=True,
+            context={"college": dept.college},
+        )
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            updated = serializer.save()
+            if updated.name != old_name:
+                Candidate.objects.filter(department_ref=updated).update(department=updated.name)
+            log_assessment_audit(
+                action=AssessmentAuditLog.Action.DEPARTMENT_UPDATED,
+                entity_type="COLLEGE",
+                entity_id=str(updated.college_id),
+                user=request.user,
+                details={
+                    "department_id": updated.id,
+                    "old_name": old_name,
+                    "new_name": updated.name,
+                    "is_active": updated.is_active,
+                },
+            )
+        return Response(AdminDepartmentSerializer(updated).data)
+
+
+class AdminDepartmentToggleStatusView(APIView):
+    permission_classes = [IsCSLAdminUser]
+
+    def post(self, request, pk):
+        dept = get_object_or_404(Department, pk=pk)
+        dept.is_active = not dept.is_active
+        dept.save(update_fields=["is_active", "updated_at"])
+        log_assessment_audit(
+            action=AssessmentAuditLog.Action.DEPARTMENT_UPDATED,
+            entity_type="COLLEGE",
+            entity_id=str(dept.college_id),
+            user=request.user,
+            details={"department_id": dept.id, "department_name": dept.name, "is_active": dept.is_active},
+        )
+        return Response(AdminDepartmentSerializer(dept).data)
+
+
+class AdminDepartmentSectionsView(APIView):
+    """
+    Lists and creates Sections under a specific Department.
+    Prevents duplicate section names within the same department.
+    """
+    permission_classes = [IsCSLAdminUser]
+
+    def get(self, request, department_id):
+        dept = get_object_or_404(Department, pk=department_id)
+        sections = (
+            CollegeSection.objects.filter(department=dept)
+            .annotate(
+                annotated_candidates_count=Count(
+                    "candidates",
+                    filter=Q(candidates__is_simulation=False),
+                    distinct=True,
+                ),
+            )
+            .order_by("name")
+        )
+        return Response(AdminCollegeSectionSerializer(sections, many=True).data)
+
+    def post(self, request, department_id):
+        dept = get_object_or_404(Department, pk=department_id)
+        serializer = AdminCollegeSectionCreateUpdateSerializer(
+            data=request.data,
+            context={"department": dept},
+        )
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        section = serializer.save(department=dept)
+        log_assessment_audit(
+            action=AssessmentAuditLog.Action.SECTION_CREATED,
+            entity_type="COLLEGE",
+            entity_id=str(dept.college_id),
+            user=request.user,
+            details={"department_id": dept.id, "section_id": section.id, "section_name": section.name},
+        )
+        return Response(AdminCollegeSectionSerializer(section).data, status=status.HTTP_201_CREATED)
+
+
+class AdminCollegeSectionDetailView(APIView):
+    """
+    Retrieve, rename, or activate/deactivate a CollegeSection safely.
+    """
+    permission_classes = [IsCSLAdminUser]
+
+    def get(self, request, pk):
+        section = get_object_or_404(CollegeSection, pk=pk)
+        return Response(AdminCollegeSectionSerializer(section).data)
+
+    def patch(self, request, pk):
+        section = get_object_or_404(CollegeSection.objects.select_related("department"), pk=pk)
+        old_name = section.name
+        serializer = AdminCollegeSectionCreateUpdateSerializer(
+            section,
+            data=request.data,
+            partial=True,
+            context={"department": section.department},
+        )
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        updated = serializer.save()
+        log_assessment_audit(
+            action=AssessmentAuditLog.Action.SECTION_UPDATED,
+            entity_type="COLLEGE",
+            entity_id=str(updated.department.college_id),
+            user=request.user,
+            details={
+                "section_id": updated.id,
+                "old_name": old_name,
+                "new_name": updated.name,
+                "is_active": updated.is_active,
+            },
+        )
+        return Response(AdminCollegeSectionSerializer(updated).data)
+
+
+class AdminCollegeSectionToggleStatusView(APIView):
+    permission_classes = [IsCSLAdminUser]
+
+    def post(self, request, pk):
+        section = get_object_or_404(CollegeSection.objects.select_related("department"), pk=pk)
+        section.is_active = not section.is_active
+        section.save(update_fields=["is_active", "updated_at"])
+        log_assessment_audit(
+            action=AssessmentAuditLog.Action.SECTION_UPDATED,
+            entity_type="COLLEGE",
+            entity_id=str(section.department.college_id),
+            user=request.user,
+            details={"section_id": section.id, "section_name": section.name, "is_active": section.is_active},
+        )
+        return Response(AdminCollegeSectionSerializer(section).data)
 
 
 class AdminCollegeBulkDeleteView(APIView):
@@ -1178,7 +1383,7 @@ class AdminCandidateListView(APIView):
         from django.db.models import Prefetch
         queryset = (
             Candidate.objects.filter(is_simulation=False)
-            .select_related("college_ref")
+            .select_related("college_ref", "department_ref", "section_ref")
             .prefetch_related(
                 Prefetch(
                     "attempts",
@@ -1193,6 +1398,14 @@ class AdminCandidateListView(APIView):
         college_id = request.query_params.get("college_id", "").strip()
         if college_id:
             queryset = queryset.filter(college_ref_id=college_id)
+
+        department_id = request.query_params.get("department_id", "").strip()
+        if department_id:
+            queryset = queryset.filter(department_ref_id=department_id)
+
+        section_id = request.query_params.get("section_id", "").strip()
+        if section_id:
+            queryset = queryset.filter(section_ref_id=section_id)
 
         is_active = request.query_params.get("is_active", "").strip()
         if is_active.lower() in ["true", "1"]:
@@ -1241,7 +1454,7 @@ class AdminCandidateExportCSVView(APIView):
     def get(self, request):
         queryset = (
             Candidate.objects.filter(is_simulation=False)
-            .select_related("college_ref")
+            .select_related("college_ref", "department_ref", "section_ref")
             .prefetch_related("college_ref__assigned_assessments", "attempts__assessment")
             .all()
             .order_by("-created_at")
@@ -1250,6 +1463,14 @@ class AdminCandidateExportCSVView(APIView):
         college_id = request.query_params.get("college_id", "").strip()
         if college_id:
             queryset = queryset.filter(college_ref_id=college_id)
+
+        department_id = request.query_params.get("department_id", "").strip()
+        if department_id:
+            queryset = queryset.filter(department_ref_id=department_id)
+
+        section_id = request.query_params.get("section_id", "").strip()
+        if section_id:
+            queryset = queryset.filter(section_ref_id=section_id)
 
         is_active = request.query_params.get("is_active", "").strip()
         if is_active.lower() in ["true", "1"]:
@@ -1298,6 +1519,7 @@ class AdminCandidateExportCSVView(APIView):
             "Email Address",
             "Mobile Phone Number",
             "Department / Course",
+            "Section",
             "Year of Study",
             "Status",
             "Registered Timestamp",
@@ -1312,6 +1534,8 @@ class AdminCandidateExportCSVView(APIView):
         for cand in queryset.iterator(chunk_size=500):
             college_code = cand.college_ref.code if cand.college_ref else ""
             college_name = cand.college_ref.name if cand.college_ref else cand.college
+            dept_name = cand.department_ref.name if cand.department_ref else (cand.department or "")
+            section_name = cand.section_ref.name if cand.section_ref else ""
             assigned_codes = []
             if cand.college_ref:
                 assigned_codes = [a.code for a in cand.college_ref.assigned_assessments.all()]
@@ -1356,7 +1580,8 @@ class AdminCandidateExportCSVView(APIView):
                 sanitize_cell(college_code),
                 sanitize_cell(cand.email),
                 sanitize_cell(cand.phone_number),
-                sanitize_cell(cand.department),
+                sanitize_cell(dept_name),
+                sanitize_cell(section_name),
                 sanitize_cell(cand.year_of_study),
                 "Active" if cand.is_active else "Deactivated",
                 cand.created_at.strftime("%Y-%m-%d %H:%M:%S") if cand.created_at else "",
@@ -4879,7 +5104,7 @@ class AdminExportCandidateDataCSVView(APIView):
     permission_classes = [IsCSLAdminUser]
 
     def get(self, request):
-        qs = Candidate.objects.filter(is_simulation=False).select_related("college_ref").all()
+        qs = Candidate.objects.filter(is_simulation=False).select_related("college_ref", "department_ref", "section_ref").all()
 
         college_id = request.query_params.get("college_id")
         if college_id:
@@ -4921,6 +5146,7 @@ class AdminExportCandidateDataCSVView(APIView):
             "Phone Number",
             "Institution",
             "Department",
+            "Section",
             "Year of Study",
             "Attempts Count",
             "Last Score",
@@ -4954,7 +5180,8 @@ class AdminExportCandidateDataCSVView(APIView):
                 sanitize(cand.email),
                 sanitize(cand.phone_number),
                 sanitize(cand.college_ref.name if cand.college_ref else cand.college),
-                sanitize(cand.department),
+                sanitize(cand.department_ref.name if cand.department_ref else cand.department),
+                sanitize(cand.section_ref.name if cand.section_ref else ""),
                 sanitize(cand.year_of_study),
                 len(real_attempts),
                 sanitize(last_score),
@@ -6083,7 +6310,13 @@ class AdminAdvancedStudentExportView(APIView):
                 is_simulation=False,
                 candidate__is_simulation=False,
             )
-            .select_related("candidate", "candidate__college_ref", "assessment")
+            .select_related(
+                "candidate",
+                "candidate__college_ref",
+                "candidate__department_ref",
+                "candidate__section_ref",
+                "assessment",
+            )
             .prefetch_related("candidate__drive_registrations__drive")
             .order_by("candidate__college", "-created_at")
         )
@@ -6113,6 +6346,8 @@ class AdminAdvancedStudentExportView(APIView):
             "Registration Number",
             "Email",
             "College",
+            "Department",
+            "Section",
             "Drive",
             "Assessment",
             "Registration Status",
@@ -6146,6 +6381,8 @@ class AdminAdvancedStudentExportView(APIView):
             for att in attempts_qs:
                 cand = att.candidate
                 college_label = cand.college_ref.name if cand.college_ref else (cand.college or "")
+                dept_label = cand.department_ref.name if cand.department_ref else (cand.department or "")
+                section_label = cand.section_ref.name if cand.section_ref else ""
                 d_name = cand.drive_registrations.first().drive.name if cand.drive_registrations.exists() else "Standalone"
                 reg_time = cand.created_at.strftime("%Y-%m-%d %H:%M:%S") if cand.created_at else "N/A"
                 start_time = att.started_at.strftime("%Y-%m-%d %H:%M:%S") if att.started_at else "Not Started"
@@ -6155,6 +6392,8 @@ class AdminAdvancedStudentExportView(APIView):
                     sanitize_csv(cand.register_number),
                     sanitize_csv(cand.email),
                     sanitize_csv(college_label),
+                    sanitize_csv(dept_label),
+                    sanitize_csv(section_label),
                     sanitize_csv(d_name),
                     sanitize_csv(att.assessment.title if att.assessment else "General"),
                     "REGISTERED",
@@ -6200,9 +6439,16 @@ class AdminAdvancedStudentExportView(APIView):
 
             ws.row_dimensions[1].height = 28
 
+            marks_col_idx = headers.index("Marks Obtained") + 1
+            max_marks_col_idx = headers.index("Maximum Marks") + 1
+            pct_col_idx = headers.index("Percentage") + 1
+            status_col_idx = headers.index("Result Status") + 1
+
             for row_idx, att in enumerate(attempt_list, start=2):
                 cand = att.candidate
                 college_label = cand.college_ref.name if cand.college_ref else (cand.college or "")
+                dept_label = cand.department_ref.name if cand.department_ref else (cand.department or "")
+                section_label = cand.section_ref.name if cand.section_ref else ""
                 d_name = cand.drive_registrations.first().drive.name if cand.drive_registrations.exists() else "Standalone"
                 reg_time = cand.created_at.strftime("%Y-%m-%d %H:%M:%S") if cand.created_at else "N/A"
                 start_time = att.started_at.strftime("%Y-%m-%d %H:%M:%S") if att.started_at else "Not Started"
@@ -6214,6 +6460,8 @@ class AdminAdvancedStudentExportView(APIView):
                     cand.register_number,
                     cand.email,
                     college_label,
+                    dept_label,
+                    section_label,
                     d_name,
                     att.assessment.title if att.assessment else "General",
                     "REGISTERED",
@@ -6240,19 +6488,21 @@ class AdminAdvancedStudentExportView(APIView):
                     if is_even_data_row:
                         c.fill = alt_fill
 
-                    if col_idx == 13:
+                    if col_idx == pct_col_idx:
                         c.number_format = "0.0%"
                         c.fill = pct_fill
                         c.alignment = Alignment(horizontal="right", vertical="center")
-                    elif col_idx == 14:
+                    elif col_idx == status_col_idx:
                         c.fill = pct_fill
                         c.alignment = Alignment(horizontal="center", vertical="center")
-                    elif col_idx in [11, 12]:
+                    elif col_idx in (marks_col_idx, max_marks_col_idx):
                         c.alignment = Alignment(horizontal="right", vertical="center")
 
                 ws.row_dimensions[row_idx].height = 20
 
-            # Auto column widths
+            # Enable Excel AutoFilter & Auto column widths
+            if ws.max_row >= 1:
+                ws.auto_filter.ref = ws.dimensions
             for col in ws.columns:
                 max_len = max(len(str(cell.value or "")) for cell in col)
                 col_letter = get_column_letter(col[0].column)

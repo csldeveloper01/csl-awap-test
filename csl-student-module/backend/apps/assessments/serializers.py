@@ -5,6 +5,8 @@ from django.utils import timezone
 from .models import (
     Candidate,
     College,
+    Department,
+    CollegeSection,
     Assessment,
     AssessmentAttempt,
     AttemptQuestionSnapshot,
@@ -24,10 +26,31 @@ class StudentCollegeOptionSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "code", "location"]
 
 
+class StudentDepartmentOptionSerializer(serializers.ModelSerializer):
+    sections_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Department
+        fields = ["id", "college_id", "name", "code", "sections_count"]
+
+    def get_sections_count(self, obj):
+        if hasattr(obj, "annotated_sections_count"):
+            return obj.annotated_sections_count or 0
+        return obj.sections.filter(is_active=True).count()
+
+
+class StudentCollegeSectionOptionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CollegeSection
+        fields = ["id", "department_id", "name"]
+
+
 class CandidateRegistrationSerializer(serializers.ModelSerializer):
     email = serializers.EmailField()
     college = serializers.CharField(required=False, allow_blank=True, default="")
     college_id = serializers.IntegerField(required=False, allow_null=True)
+    department_id = serializers.IntegerField(required=False, allow_null=True)
+    section_id = serializers.IntegerField(required=False, allow_null=True)
     phone_number = serializers.CharField(required=False, allow_blank=True, default="9999999999")
     register_number = serializers.CharField(required=False, allow_blank=True, default="")
     roll_number = serializers.CharField(required=False, allow_blank=True, write_only=True)
@@ -42,7 +65,7 @@ class CandidateRegistrationSerializer(serializers.ModelSerializer):
         data = data.copy() if hasattr(data, "copy") else dict(data)
         if "roll_number" in data and not data.get("register_number"):
             data["register_number"] = data["roll_number"]
-        if not data.get("department"):
+        if not data.get("department") and not data.get("department_id"):
             data["department"] = "General"
         if not data.get("year_of_study"):
             data["year_of_study"] = "Final Year"
@@ -59,6 +82,8 @@ class CandidateRegistrationSerializer(serializers.ModelSerializer):
             "college_id",
             "email",
             "department",
+            "department_id",
+            "section_id",
             "year_of_study",
             "phone_number",
             "assessment_id",
@@ -83,13 +108,13 @@ class CandidateRegistrationSerializer(serializers.ModelSerializer):
         return val
 
     def validate_phone_number(self, value):
-        val = value.strip()
+        val = (value or "").strip()
         if not val:
             raise serializers.ValidationError("Mobile phone number is mandatory.")
-        digits = re.sub(r"\D", "", val)
-        if len(digits) < 7 or len(digits) > 15:
-            raise serializers.ValidationError("Please provide a valid mobile phone number (7-15 digits).")
-        return val
+        compact = re.sub(r"[\s\-]", "", val)
+        if not re.fullmatch(r"\d{10}", compact):
+            raise serializers.ValidationError("Please provide a valid 10-digit mobile phone number.")
+        return compact
 
     def validate_college(self, value):
         return value.strip() if value else ""

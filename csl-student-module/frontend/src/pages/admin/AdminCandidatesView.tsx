@@ -576,7 +576,23 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
                       {cand.college}
                     </td>
                     <td style={{ padding: '12px 16px', color: tokens.textSecondary }}>
-                      {cand.department}
+                      {cand.department_name || cand.department}
+                      {cand.section_name && (
+                        <span
+                          style={{
+                            marginLeft: '6px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            padding: '1px 6px',
+                            borderRadius: '4px',
+                            backgroundColor: tokens.surfaceElevated,
+                            border: `1px solid ${tokens.border}`,
+                            color: tokens.textPrimary,
+                          }}
+                        >
+                          Sec {cand.section_name}
+                        </span>
+                      )}
                       <div style={{ fontSize: '11.5px', color: tokens.textMuted, marginTop: '2px' }}>{cand.year_of_study}</div>
                     </td>
                     <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 600 }}>

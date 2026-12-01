@@ -16,6 +16,8 @@ from django.http import HttpResponse
 from .models import (
     Candidate,
     College,
+    Department,
+    CollegeSection,
     Assessment,
     AssessmentAttempt,
     IntegrityEvent,
@@ -37,6 +39,8 @@ from .storage_service import ProctoringEvidenceStorageService
 from .serializers import (
     CandidateRegistrationSerializer,
     StudentCollegeOptionSerializer,
+    StudentDepartmentOptionSerializer,
+    StudentCollegeSectionOptionSerializer,
     StudentCandidateAssessmentSerializer,
     AssessmentAttemptDetailSerializer,
     AnswerSaveSerializer,
@@ -111,6 +115,51 @@ class StudentCollegesListView(APIView):
 
         colleges = qs.order_by("name")[:1000]
         return Response(StudentCollegeOptionSerializer(colleges, many=True).data)
+
+
+class StudentCollegeDepartmentsListView(APIView):
+    """
+    Student-facing: returns ONLY active departments belonging to the selected active college.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [CandidatePublicReadThrottle]
+
+    def get(self, request, college_id):
+        college = College.objects.filter(id=college_id, is_active=True).first()
+        if not college:
+            return Response(
+                {"detail": "Selected institution was not found or is inactive."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        from django.db.models import Count
+        depts = (
+            Department.objects.filter(college=college, is_active=True)
+            .annotate(annotated_sections_count=Count("sections", filter=Q(sections__is_active=True), distinct=True))
+            .order_by("name")
+        )
+        return Response(StudentDepartmentOptionSerializer(depts, many=True).data)
+
+
+class StudentDepartmentSectionsListView(APIView):
+    """
+    Student-facing: returns ONLY active sections belonging to the selected active department.
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [CandidatePublicReadThrottle]
+
+    def get(self, request, department_id):
+        dept = Department.objects.select_related("college").filter(
+            id=department_id,
+            is_active=True,
+            college__is_active=True,
+        ).first()
+        if not dept:
+            return Response(
+                {"detail": "Selected department was not found or is inactive."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        sections = CollegeSection.objects.filter(department=dept, is_active=True).order_by("name")
+        return Response(StudentCollegeSectionOptionSerializer(sections, many=True).data)
 
 
 class CandidateEligibleAssessmentsView(APIView):
@@ -220,19 +269,24 @@ class CandidateEligibleAssessmentsView(APIView):
             many=True,
             context={"candidate": candidate},
         )
-        candidate_data = {
-            "id": str(candidate.id),
-            "full_name": candidate.full_name,
-            "register_number": candidate.register_number,
-            "college": (candidate.college_ref.name if candidate.college_ref else candidate.college) or "",
-            "college_id": candidate.college_ref_id,
-            "department": candidate.department,
-            "year_of_study": candidate.year_of_study,
-            "is_active": candidate.is_active,
-        } if candidate else None
-
         return Response({
-            "candidate": candidate_data,
+            "candidate": {
+                "id": str(candidate.id),
+                "full_name": candidate.full_name,
+                "register_number": candidate.register_number,
+                "college": (candidate.college_ref.name if candidate.college_ref else candidate.college) or "",
+                "college_id": candidate.college_ref_id,
+                "department": (candidate.department_ref.name if candidate.department_ref else candidate.department) or "",
+                "department_id": candidate.department_ref_id,
+                "section": candidate.section_ref.name if candidate.section_ref else "",
+                "section_id": candidate.section_ref_id,
+                "department": (candidate.department_ref.name if candidate.department_ref else candidate.department) or "",
+                "department_id": candidate.department_ref_id,
+                "section": candidate.section_ref.name if candidate.section_ref else "",
+                "section_id": candidate.section_ref_id,
+                "year_of_study": candidate.year_of_study,
+                "is_active": candidate.is_active,
+            } if candidate else None,
             "assessments": serializer.data,
         })
 
@@ -319,6 +373,12 @@ class StudentAttemptRecoveryView(APIView):
                 ).order_by("-created_at").first()
 
             if not attempt:
+                latest_any = attempts_qs.order_by("-created_at").first()
+                if latest_any and latest_any.state in AssessmentAttempt.TERMINAL_STATES:
+                    return Response(
+                        {"detail": f"Attempt is in terminal state '{latest_any.state}' and cannot be resumed or reopened."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 return Response(
                     {"detail": "No recoverable active attempt found for this candidate. Completed or submitted attempts cannot be recovered."},
                     status=status.HTTP_404_NOT_FOUND,
@@ -333,7 +393,7 @@ class StudentAttemptRecoveryView(APIView):
 
             # Check expiration
             if attempt.is_expired():
-                attempt.transition_to(AssessmentAttempt.State.TIMED_OUT, save=True, reason="Expired prior to recovery.")
+                finalize_assessment_attempt(attempt, final_state=AssessmentAttempt.State.TIMED_OUT)
                 return Response(
                     {"detail": "Attempt duration and disconnection grace period have expired."},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -377,6 +437,9 @@ class StudentAttemptRecoveryView(APIView):
                 metadata={"recovery_number": attempt.recovery_count, "channel": "SELF_SERVICE_RECOVERY"},
             )
 
+            answers_restored_count = attempt.question_snapshots.exclude(selected_option="").count()
+            rem_seconds = attempt.get_remaining_seconds()
+
             # Persist structured RecoveryEvent
             RecoveryEvent.objects.create(
                 attempt=attempt,
@@ -384,24 +447,40 @@ class StudentAttemptRecoveryView(APIView):
                 session_key=request.session.session_key or "",
                 ip_address=request.META.get("REMOTE_ADDR") or None,
                 user_agent=request.META.get("HTTP_USER_AGENT", "")[:255],
-                timer_remaining_seconds=attempt.get_remaining_seconds(),
-                answers_restored_count=attempt.question_snapshots.exclude(selected_option="").count(),
+                timer_remaining_seconds=rem_seconds,
+                answers_restored_count=answers_restored_count,
             )
 
             token = generate_candidate_token(str(candidate.id), str(attempt.id))
 
+        cand_dept = candidate.department_ref.name if candidate.department_ref else (candidate.department or "")
         return Response({
             "message": "Attempt successfully recovered.",
             "attempt_id": str(attempt.id),
             "state": attempt.state,
             "recovery_count": attempt.recovery_count,
+            "max_self_recoveries": allowed_recoveries,
             "remaining_recoveries": max(0, allowed_recoveries - attempt.recovery_count),
+            "remaining_seconds": rem_seconds,
+            "answers_restored_count": answers_restored_count,
             "token": token,
+            "candidate": {
+                "id": str(candidate.id),
+                "full_name": candidate.full_name,
+                "register_number": candidate.register_number,
+                "college": (candidate.college_ref.name if candidate.college_ref else candidate.college) or "",
+                "department": cand_dept,
+                "section": candidate.section_ref.name if candidate.section_ref else "",
+                "year_of_study": candidate.year_of_study,
+            },
             "assessment": {
                 "id": str(attempt.assessment.id) if attempt.assessment else None,
+                "code": attempt.assessment.code if attempt.assessment else "CSL",
                 "title": attempt.assessment.title if attempt.assessment else (attempt.config.title if attempt.config else ""),
+                "duration_minutes": attempt.assessment.duration_minutes if attempt.assessment else (attempt.config.duration_minutes if attempt.config else 60),
+                "total_marks": attempt.snapshot_total_marks,
                 "delivery_mode": attempt.assessment.delivery_mode if attempt.assessment else "MCQ",
-                "remaining_seconds": attempt.get_remaining_seconds(),
+                "remaining_seconds": rem_seconds,
             },
         })
 
@@ -610,6 +689,47 @@ class CandidateRegisterView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Resolve Department -> Section hierarchy safely
+        department_id = data.get("department_id")
+        section_id = data.get("section_id")
+        raw_dept_name = (data.get("department") or "").strip()
+        dept_obj = None
+        sec_obj = None
+
+        if department_id:
+            dept_obj = Department.objects.filter(id=department_id, is_active=True).first()
+            if not dept_obj or dept_obj.college_id != college_obj.id:
+                return Response(
+                    {"department_id": ["Selected department is invalid, inactive, or does not belong to your college."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            resolved_dept_name = dept_obj.name
+        else:
+            if college_obj.departments.filter(is_active=True).exists():
+                return Response(
+                    {"department_id": ["Please select an active department / course for your college."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            resolved_dept_name = raw_dept_name or "General"
+
+        if section_id:
+            if not dept_obj:
+                return Response(
+                    {"section_id": ["Cannot select a section without selecting a valid department."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            sec_obj = CollegeSection.objects.filter(id=section_id, is_active=True).first()
+            if not sec_obj or sec_obj.department_id != dept_obj.id:
+                return Response(
+                    {"section_id": ["Selected section is invalid, inactive, or does not belong to your department."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        elif dept_obj and dept_obj.sections.filter(is_active=True).exists():
+            return Response(
+                {"section_id": ["Please select an active section for your department."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         target_drive = None
         invitation_obj = None
 
@@ -698,8 +818,15 @@ class CandidateRegisterView(APIView):
                     existing_candidate.email = email
                 if phone_no:
                     existing_candidate.phone_number = phone_no
-                if data.get("department"):
-                    existing_candidate.department = data.get("department")
+                if dept_obj:
+                    existing_candidate.department_ref = dept_obj
+                    existing_candidate.department = dept_obj.name
+                    existing_candidate.section_ref = sec_obj
+                elif resolved_dept_name:
+                    existing_candidate.department = resolved_dept_name
+                    if sec_obj is None and existing_candidate.department_ref_id and existing_candidate.college_ref_id != college_obj.id:
+                        existing_candidate.department_ref = None
+                        existing_candidate.section_ref = None
                 if data.get("year_of_study"):
                     existing_candidate.year_of_study = data.get("year_of_study")
                 if data.get("full_name") and existing_candidate.full_name != data["full_name"]:
@@ -849,6 +976,10 @@ class CandidateRegisterView(APIView):
                         "full_name": existing_candidate.full_name,
                         "college": (existing_candidate.college_ref.name if existing_candidate.college_ref else existing_candidate.college) or "",
                         "college_id": existing_candidate.college_ref_id,
+                        "department": (existing_candidate.department_ref.name if existing_candidate.department_ref else existing_candidate.department) or "",
+                        "department_id": existing_candidate.department_ref_id,
+                        "section": existing_candidate.section_ref.name if existing_candidate.section_ref else "",
+                        "section_id": existing_candidate.section_ref_id,
                         "registration_status": registration_status,
                         "drive_id": str(target_drive.id) if target_drive else None,
                         "drive_name": target_drive.name if target_drive else None,
@@ -902,7 +1033,9 @@ class CandidateRegisterView(APIView):
                     email=email,
                     college_ref=college_obj,
                     college=college_name,
-                    department=data.get("department", "Engineering"),
+                    department=resolved_dept_name,
+                    department_ref=dept_obj,
+                    section_ref=sec_obj,
                     year_of_study=data.get("year_of_study", "Final Year"),
                     phone_number=phone_no,
                     is_active=True,
@@ -946,6 +1079,10 @@ class CandidateRegisterView(APIView):
                 "full_name": candidate.full_name,
                 "college": (candidate.college_ref.name if candidate.college_ref else candidate.college) or "",
                 "college_id": candidate.college_ref_id,
+                "department": (candidate.department_ref.name if candidate.department_ref else candidate.department) or "",
+                "department_id": candidate.department_ref_id,
+                "section": candidate.section_ref.name if candidate.section_ref else "",
+                "section_id": candidate.section_ref_id,
                 "drive_id": str(target_drive.id) if target_drive else None,
                 "drive_name": target_drive.name if target_drive else None,
                 "drive_code": target_drive.code if target_drive else None,
@@ -2475,11 +2612,12 @@ class CandidateLoginView(APIView):
     throttle_classes = [CandidateRecoveryThrottle]
 
     def post(self, request):
+        raw_reg = (request.data.get("register_number") or "").strip()
+        raw_email = (request.data.get("email") or "").strip().lower()
         identifier = (
             request.data.get("identifier")
-            or request.data.get("register_number")
-            or request.data.get("email")
-            or ""
+            or raw_reg
+            or raw_email
         ).strip()
         assessment_id = request.data.get("assessment_id")
         drive_code = (request.data.get("drive_code") or "").strip()
@@ -2490,27 +2628,51 @@ class CandidateLoginView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        cand = Candidate.objects.filter(
-            Q(register_number__iexact=identifier) | Q(email__iexact=identifier.lower())
-        ).first()
+        if raw_reg and raw_email:
+            cand_by_reg = Candidate.objects.filter(register_number__iexact=raw_reg).first()
+            if not cand_by_reg:
+                return Response(
+                    {"detail": f"No candidate record found matching '{raw_reg}'. Please register first if you are a new candidate."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            if cand_by_reg.is_simulation:
+                return Response(
+                    {"detail": "Simulation accounts cannot be accessed via student login."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if not cand_by_reg.is_active:
+                return Response(
+                    {"detail": "Your candidate profile has been deactivated. Please contact your administrator."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if (cand_by_reg.email or "").strip().lower() != raw_email:
+                return Response(
+                    {"detail": "Registered college email does not match this Register / Roll Number."},
+                    status=status.HTTP_401_UNAUTHORIZED,
+                )
+            cand = cand_by_reg
+        else:
+            cand = Candidate.objects.filter(
+                Q(register_number__iexact=identifier) | Q(email__iexact=identifier.lower())
+            ).first()
 
-        if not cand:
-            return Response(
-                {"detail": f"No candidate record found matching '{identifier}'. Please register first if you are a new candidate."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+            if not cand:
+                return Response(
+                    {"detail": f"No candidate record found matching '{identifier}'. Please register first if you are a new candidate."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
 
-        if cand.is_simulation:
-            return Response(
-                {"detail": "Simulation accounts cannot be accessed via student login."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+            if cand.is_simulation:
+                return Response(
+                    {"detail": "Simulation accounts cannot be accessed via student login."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
-        if not cand.is_active:
-            return Response(
-                {"detail": "Your candidate profile has been deactivated. Please contact your administrator."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
+            if not cand.is_active:
+                return Response(
+                    {"detail": "Your candidate profile has been deactivated. Please contact your administrator."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
         # Check drive if provided
         target_drive = None
@@ -2524,7 +2686,13 @@ class CandidateLoginView(APIView):
         if assessment_id:
             attempt_qs = attempt_qs.filter(assessment_id=assessment_id)
 
-        active_attempt = attempt_qs.filter(state=AssessmentAttempt.State.IN_PROGRESS).order_by("-created_at").first()
+        active_attempt = attempt_qs.filter(
+            state__in=[AssessmentAttempt.State.IN_PROGRESS, AssessmentAttempt.State.CREATED]
+        ).order_by("-created_at").first()
+        if active_attempt and active_attempt.is_expired():
+            finalize_assessment_attempt(active_attempt, final_state=AssessmentAttempt.State.TIMED_OUT)
+            active_attempt = None
+
         last_attempt = attempt_qs.order_by("-created_at").first()
 
         attempt_for_token = active_attempt or last_attempt
@@ -2535,8 +2703,12 @@ class CandidateLoginView(APIView):
             "full_name": cand.full_name,
             "register_number": cand.register_number,
             "email": cand.email,
-            "college": cand.college,
+            "college": (cand.college_ref.name if cand.college_ref else cand.college) or "",
             "college_id": cand.college_ref_id,
+            "department": (cand.department_ref.name if cand.department_ref else cand.department) or "",
+            "department_id": cand.department_ref_id,
+            "section": cand.section_ref.name if cand.section_ref else "",
+            "section_id": cand.section_ref_id,
             "assessment_token": token,
             "active_attempt_id": str(active_attempt.id) if active_attempt else None,
             "last_attempt_state": last_attempt.state if last_attempt else None,

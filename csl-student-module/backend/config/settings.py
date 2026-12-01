@@ -319,45 +319,58 @@ DJANGO_ADMIN_ENABLED = False
 
 
 # ---------------------------------------------------------------------------
-# Caching Configuration (Workstream 10)
-# Supports Redis if REDIS_URL is configured; gracefully falls back to LocMemCache.
+# Redis & Caching Configuration (Upstash TLS + Safe Prefix Isolation)
+# Supports REDIS_URL (redis:// or rediss://); falls back to LocMemCache when unset.
 # ---------------------------------------------------------------------------
-REDIS_URL = os.getenv("REDIS_URL", "").strip()
+from .redis_utils import build_django_cache_config, build_redis_ssl_options
 
-if REDIS_URL:
-    CACHES = {
-        "default": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
-            "LOCATION": REDIS_URL,
-            "TIMEOUT": 300,
-        }
-    }
-else:
-    CACHES = {
-        "default": {
-            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-            "LOCATION": "csl-locmem-cache",
-            "TIMEOUT": 300,
-        }
-    }
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
+REDIS_CACHE_KEY_PREFIX = os.getenv("REDIS_CACHE_KEY_PREFIX", "csl_cache").strip() or "csl_cache"
+CACHES = build_django_cache_config(REDIS_URL, key_prefix=REDIS_CACHE_KEY_PREFIX)
 
 
 # ---------------------------------------------------------------------------
 # Celery Background Worker Configuration
-# Uses REDIS_URL / CELERY_BROKER_URL when available; defaults safely to eager
-# synchronous execution in local/test dev environments without a broker.
+# Uses CELERY_BROKER_URL / REDIS_URL when configured.
+# IMPORTANT: CELERY_TASK_ALWAYS_EAGER defaults to True so production web requests
+# do NOT switch to asynchronous broker dispatch until CELERY_TASK_ALWAYS_EAGER=False
+# is explicitly enabled alongside a running Celery worker service.
 # ---------------------------------------------------------------------------
-CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", REDIS_URL or "").strip()
-CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL).strip()
+CELERY_BROKER_URL = (os.getenv("CELERY_BROKER_URL", "").strip() or REDIS_URL).strip()
+CELERY_RESULT_BACKEND = (os.getenv("CELERY_RESULT_BACKEND", "").strip() or CELERY_BROKER_URL).strip()
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
-CELERY_TASK_ALWAYS_EAGER = os.getenv(
-    "CELERY_TASK_ALWAYS_EAGER",
-    "False" if CELERY_BROKER_URL else "True",
-).lower() in ("1", "true", "yes")
+
+_eager_raw = os.getenv("CELERY_TASK_ALWAYS_EAGER", "True").strip().lower()
+CELERY_TASK_ALWAYS_EAGER = _eager_raw not in ("0", "false", "no", "off")
 CELERY_TASK_EAGER_PROPAGATES = False
+
+# Safe defaults for Redis broker & minimal result retention
+CELERY_TASK_DEFAULT_QUEUE = os.getenv("CELERY_TASK_DEFAULT_QUEUE", "csl_tasks").strip() or "csl_tasks"
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_RESULT_EXPIRES = int(os.getenv("CELERY_RESULT_EXPIRES", "3600"))
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_BROKER_CONNECTION_MAX_RETRIES = 3
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "visibility_timeout": 3600,
+    "socket_timeout": 5,
+    "socket_connect_timeout": 5,
+    "retry_on_timeout": True,
+    "health_check_interval": 30,
+}
+
+_broker_ssl = build_redis_ssl_options(CELERY_BROKER_URL)
+if _broker_ssl:
+    CELERY_BROKER_USE_SSL = _broker_ssl
+
+_backend_ssl = build_redis_ssl_options(CELERY_RESULT_BACKEND)
+if _backend_ssl:
+    CELERY_REDIS_BACKEND_USE_SSL = _backend_ssl
 
 
 # Judge0 Code Execution Engine Configuration (Phase 3.1)

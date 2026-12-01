@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   startAssessment,
   getCandidateAssessments,
@@ -18,6 +18,8 @@ import { setProctoringStreams } from '../../utils/proctoringStreamStore';
 
 export function AssessmentInstructionsPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const assessmentQueryParam = searchParams.get('assessment') || '';
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
 
@@ -65,7 +67,7 @@ export function AssessmentInstructionsPage() {
   // Load candidate and assessment details
   useEffect(() => {
     let isMounted = true;
-    const storedAssessmentId = sessionStorage.getItem('csl_assessment_id');
+    const storedAssessmentId = assessmentQueryParam || sessionStorage.getItem('csl_assessment_id');
 
     setLoadingMetadata(true);
     getCandidateAssessments()
@@ -102,7 +104,7 @@ export function AssessmentInstructionsPage() {
     return () => {
       isMounted = false;
     };
-  }, [navigate]);
+  }, [navigate, assessmentQueryParam]);
 
   // Check camera bypass status when assessment is available
   useEffect(() => {

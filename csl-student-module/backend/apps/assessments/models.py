@@ -331,6 +331,13 @@ class AssessmentConfig(models.Model):
         return f"{self.title} ({self.duration_minutes} mins, {self.total_marks} marks)"
 
 
+def normalize_hierarchy_name(name: str) -> str:
+    """Case- and whitespace-insensitive canonical key for Department / Section deduplication."""
+    if not name:
+        return ""
+    return " ".join(str(name).strip().lower().split())
+
+
 class College(models.Model):
     """
     Managed institutional record. Candidates and assessments belong to or are assigned to colleges.
@@ -376,6 +383,93 @@ class College(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.code})"
+
+
+class Department(models.Model):
+    """
+    Academic department / programme belonging to a specific College.
+    """
+    college = models.ForeignKey(
+        College,
+        on_delete=models.CASCADE,
+        related_name="departments",
+    )
+    name = models.CharField(max_length=150, help_text="Department / Course name (e.g. Computer Science)")
+    code = models.CharField(max_length=50, blank=True, default="", help_text="Optional short code (e.g. CSE)")
+    normalized_name = models.CharField(max_length=150, blank=True, default="", db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["college", "normalized_name"],
+                name="uniq_department_per_college_normalized",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["college", "is_active", "name"]),
+        ]
+
+    def clean(self):
+        if self.name:
+            self.name = " ".join(self.name.strip().split())
+            self.normalized_name = normalize_hierarchy_name(self.name)
+        if not self.name:
+            raise ValidationError({"name": "Department name cannot be empty."})
+        if self.code:
+            self.code = self.code.strip().upper()
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.college.code if self.college_id else '?'} — {self.name}"
+
+
+class CollegeSection(models.Model):
+    """
+    Class section / batch within an academic Department (e.g. A, B, C).
+    """
+    department = models.ForeignKey(
+        Department,
+        on_delete=models.CASCADE,
+        related_name="sections",
+    )
+    name = models.CharField(max_length=80, help_text="Section name (e.g. A, B, Batch-1)")
+    normalized_name = models.CharField(max_length=80, blank=True, default="", db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["department", "normalized_name"],
+                name="uniq_section_per_department_normalized",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["department", "is_active", "name"]),
+        ]
+
+    def clean(self):
+        if self.name:
+            self.name = " ".join(self.name.strip().split())
+            self.normalized_name = normalize_hierarchy_name(self.name)
+        if not self.name:
+            raise ValidationError({"name": "Section name cannot be empty."})
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.department.name if self.department_id else '?'} — {self.name}"
 
 
 class Assessment(models.Model):
@@ -705,6 +799,22 @@ class Candidate(models.Model):
     )
     email = models.EmailField(db_index=True)
     department = models.CharField(max_length=150, help_text="Department / Course")
+    department_ref = models.ForeignKey(
+        Department,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="candidates",
+        help_text="Managed department relationship",
+    )
+    section_ref = models.ForeignKey(
+        CollegeSection,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="candidates",
+        help_text="Optional managed section within department",
+    )
     year_of_study = models.CharField(max_length=50, help_text="e.g. 1st Year, 2nd Year, Final Year")
     phone_number = models.CharField(max_length=30, blank=True, default="", help_text="Mobile / contact phone number")
     is_active = models.BooleanField(default=True, db_index=True, help_text="Candidate eligibility status")
@@ -750,6 +860,18 @@ class Candidate(models.Model):
             self.college = self.college_ref.name
         elif self.college:
             self.college = self.college.strip()
+        if self.section_ref_id and not self.department_ref_id:
+            self.department_ref = self.section_ref.department
+        if self.department_ref_id:
+            if self.college_ref_id and self.department_ref.college_id != self.college_ref_id:
+                raise ValidationError({"department_ref": "Selected department does not belong to the selected college."})
+            if not self.college_ref_id:
+                self.college_ref = self.department_ref.college
+                self.college = self.department_ref.college.name
+            self.department = self.department_ref.name
+        if self.section_ref_id and self.department_ref_id:
+            if self.section_ref.department_id != self.department_ref_id:
+                raise ValidationError({"section_ref": "Selected section does not belong to the selected department."})
 
     def save(self, *args, **kwargs):
         self.clean()
@@ -1379,6 +1501,10 @@ class AssessmentAuditLog(models.Model):
         COLLEGE_CREATED = "COLLEGE_CREATED", "College Created"
         COLLEGE_UPDATED = "COLLEGE_UPDATED", "College Updated"
         COLLEGE_STATUS_TOGGLED = "COLLEGE_STATUS_TOGGLED", "College Status Changed"
+        DEPARTMENT_CREATED = "DEPARTMENT_CREATED", "College Department Created"
+        DEPARTMENT_UPDATED = "DEPARTMENT_UPDATED", "College Department Updated"
+        SECTION_CREATED = "SECTION_CREATED", "College Section Created"
+        SECTION_UPDATED = "SECTION_UPDATED", "College Section Updated"
         CANDIDATES_IMPORTED = "CANDIDATES_IMPORTED", "Candidates Imported"
         QUESTIONS_IMPORTED = "QUESTIONS_IMPORTED", "Questions Imported"
         QUESTIONS_ASSIGNED = "QUESTIONS_ASSIGNED", "Questions Assigned to Assessment Pool"

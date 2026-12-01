@@ -83,6 +83,7 @@ export default function App() {
         <Route path="/drive/:driveCode" element={<PublicDriveLandingPage />} />
         <Route path="/assessment" element={<AssessmentRegisterPage />} />
         <Route path="/assessment/register" element={<AssessmentRegisterPage />} />
+        <Route path="/assessment/select" element={<AssessmentRegisterPage initialStep="select_assessment" />} />
         <Route path="/assessment/instructions" element={<AssessmentInstructionsPage />} />
         <Route path="/assessment/exam/:attemptId" element={<AssessmentExamPage />} />
         <Route path="/assessment/results/:attemptId" element={<AssessmentResultsPage />} />
