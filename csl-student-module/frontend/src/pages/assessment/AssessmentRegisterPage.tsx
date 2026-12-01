@@ -19,6 +19,27 @@ import {
   type RegisterResponse,
 } from '../../api/assessment';
 import cslTypographyLogo from '../../assets/CSL-TYPOGRAPHY.png';
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ClockIcon,
+  CloseIcon,
+  Code2Icon,
+  CollegesIcon,
+  IntegrityIcon,
+  LogInIcon,
+  MailIcon,
+  PerformanceChartIcon,
+  PhoneIcon,
+  RepeatIcon,
+  RotateCcwIcon,
+  SearchIcon,
+  TargetIcon,
+  TicketIcon,
+  UserPlusIcon,
+} from '../../components/common/Icons';
 
 function validateFullName(raw: string): string {
   const trimmed = raw.trim();
@@ -95,17 +116,21 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   const collegeIdParam = searchParams.get('college_id') ? Number(searchParams.get('college_id')) : undefined;
   const tabParam = searchParams.get('tab');
 
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1280
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 1366, height: 768 }
   );
   useEffect(() => {
-    const handleResize = () => setViewportWidth(window.innerWidth);
+    const handleResize = () =>
+      setViewportSize({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const isDesktop = viewportWidth >= 1024;
-  const isTabletOrLarger = viewportWidth >= 640;
+  const isDesktop = viewportSize.width >= 1024;
+  const isTabletOrLarger = viewportSize.width >= 640;
+  const isCompactDesktop = isDesktop && viewportSize.height <= 820;
 
   const [driveCode, setDriveCode] = useState(driveParam);
   const [accessCode] = useState(codeParam);
@@ -718,19 +743,19 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     navigate(`/assessment/instructions?assessment=${assessment.id}`);
   };
 
-  // Consistent Input & Select Styles (Fixed Height 44px across all fields)
+  // Consistent Input & Select Styles (Compact 40px height to guarantee single-viewport desktop fit)
   const getInputStyle = (hasError?: boolean): React.CSSProperties => ({
     width: '100%',
-    height: '44px',
-    padding: '0 12px',
-    borderRadius: '10px',
+    height: '40px',
+    padding: '0 11px',
+    borderRadius: '8px',
     border: hasError ? '1.5px solid #DC2626' : '1px solid #CBD5E1',
     fontSize: '13.5px',
     color: '#0F172A',
     backgroundColor: '#FFFFFF',
     boxSizing: 'border-box',
     outlineColor: '#0D52D6',
-    lineHeight: '42px',
+    lineHeight: '38px',
   });
 
   const labelStyle: React.CSSProperties = {
@@ -740,26 +765,27 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     fontSize: '12px',
     fontWeight: 700,
     color: '#334155',
-    marginBottom: '6px',
-    minHeight: '18px',
+    marginBottom: '4px',
+    minHeight: '16px',
+    gap: '6px',
   };
 
   const fieldErrStyle: React.CSSProperties = {
     color: '#DC2626',
-    fontSize: '11.5px',
-    marginTop: '4px',
+    fontSize: '11px',
+    marginTop: '3px',
     display: 'block',
-    lineHeight: 1.35,
+    lineHeight: 1.3,
   };
 
   const sectionTitleStyle: React.CSSProperties = {
-    fontSize: '11.5px',
+    fontSize: '11px',
     fontWeight: 800,
     textTransform: 'uppercase',
-    letterSpacing: '0.06em',
+    letterSpacing: '0.07em',
     color: '#0D52D6',
-    margin: '4px 0 10px 0',
-    paddingBottom: '6px',
+    margin: '0 0 8px 0',
+    paddingBottom: '4px',
     borderBottom: '1px solid #E2E8F0',
   };
 
@@ -851,9 +877,14 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
               fontWeight: 700,
               cursor: 'pointer',
               marginBottom: '10px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
             }}
           >
-            Resume Assessment →
+            <span>Resume Assessment</span>
+            <ArrowRightIcon size={16} />
           </button>
           <button
             type="button"
@@ -931,9 +962,14 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
               fontWeight: 700,
               cursor: 'pointer',
               marginBottom: '10px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
             }}
           >
-            View Submission Confirmation →
+            <span>View Submission Confirmation</span>
+            <ArrowRightIcon size={16} />
           </button>
           <button
             type="button"
@@ -1022,9 +1058,13 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                 padding: '7px 14px',
                 cursor: 'pointer',
                 fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
               }}
             >
-              ← Back to Portal
+              <ArrowLeftIcon size={14} />
+              <span>Back to Portal</span>
             </button>
           </div>
 
@@ -1063,9 +1103,13 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                   borderRadius: '9999px',
                   fontSize: '11px',
                   fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
                 }}
               >
-                ● Verified Candidate
+                <CheckIcon size={12} color="#15803D" />
+                <span>Verified Candidate</span>
               </span>
             </div>
           )}
@@ -1128,9 +1172,18 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                       <p style={{ fontSize: '13px', color: '#475569', margin: 0 }}>{assessment.description}</p>
                     )}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '12.5px', color: '#64748B' }}>
-                      <span>⏱ {assessment.duration_minutes} mins</span>
-                      <span>🎯 {assessment.total_marks} marks</span>
-                      <span>🔁 Attempts: {assessment.attempts_count}/{assessment.max_attempts}</span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        <ClockIcon size={14} color="#0D52D6" />
+                        {assessment.duration_minutes} mins
+                      </span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        <TargetIcon size={14} color="#0D52D6" />
+                        {assessment.total_marks} marks
+                      </span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        <RepeatIcon size={14} color="#0D52D6" />
+                        Attempts: {assessment.attempts_count}/{assessment.max_attempts}
+                      </span>
                     </div>
                     <div style={{ marginTop: '4px' }}>
                       {canTake ? (
@@ -1146,9 +1199,13 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                             fontSize: '13.5px',
                             fontWeight: 700,
                             cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '8px',
                           }}
                         >
-                          Select & Proceed to Instructions →
+                          <span>Select &amp; Proceed to Instructions</span>
+                          <ArrowRightIcon size={15} />
                         </button>
                       ) : hasCompleted && assessment.latest_attempt_id ? (
                         <button
@@ -1163,9 +1220,13 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                             fontSize: '13px',
                             fontWeight: 700,
                             cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '8px',
                           }}
                         >
-                          View Scorecard →
+                          <span>View Scorecard</span>
+                          <ArrowRightIcon size={15} />
                         </button>
                       ) : (
                         <span style={{ fontSize: '12.5px', color: '#94A3B8', fontWeight: 600 }}>Assessment Unavailable</span>
@@ -1182,7 +1243,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
-  // MAIN PORTAL SHELL (LEFT BRANDING PANEL + RIGHT UNIFIED AUTH CARD)
+  // MAIN PORTAL SHELL (INTEGRATED TWO-COLUMN FULL-PAGE LAYOUT — NO FLOATING CARD)
   // ─────────────────────────────────────────────────────────────────────────────
   const activeAuthTab: 'register' | 'login' | 'recover' =
     step === 'login' ? 'login' : step === 'recover' ? 'recover' : 'register';
@@ -1196,17 +1257,17 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
 
   const featureHighlights = [
     {
-      icon: '🛡️',
+      Icon: IntegrityIcon,
       title: 'CSL Sentinel Protection',
       desc: 'Live fullscreen monitoring, tab-switch auditing, and tamper-resistant exam sessions.',
     },
     {
-      icon: '💻',
+      Icon: Code2Icon,
       title: 'MCQ & Coding Assessments',
       desc: 'Timed aptitude and multi-language in-browser Python 3 & Java 17 coding sandboxes.',
     },
     {
-      icon: '📊',
+      Icon: PerformanceChartIcon,
       title: 'Track Your Performance',
       desc: 'Instant submission confirmation with transparent section-level diagnostic breakdowns.',
     },
@@ -1215,230 +1276,265 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   const selectedCollegeName =
     formData.college || colleges.find((c) => c.id === formData.college_id)?.name || '';
 
-  return (
+  const deptLabelFor =
+    formData.college_id && !departmentsLoading && departments.length === 0
+      ? 'department'
+      : 'department_id';
+
+  const renderIconPrefixBox = (
+    hasError: boolean,
+    iconNode: React.ReactNode,
+    inputNode: React.ReactNode,
+    focused?: boolean
+  ) => (
     <div
       style={{
-        minHeight: '100vh',
+        height: '40px',
+        display: 'flex',
+        alignItems: 'center',
+        border: hasError
+          ? '1.5px solid #DC2626'
+          : focused
+            ? '1.5px solid #0D52D6'
+            : '1px solid #CBD5E1',
+        borderRadius: '8px',
+        backgroundColor: '#FFFFFF',
+        padding: '0 10px',
+        boxSizing: 'border-box',
+        gap: '8px',
+      }}
+    >
+      <span aria-hidden="true" style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+        {iconNode}
+      </span>
+      {inputNode}
+    </div>
+  );
+
+  return (
+    <div
+      data-testid="registration-portal-shell"
+      style={{
+        minHeight: '100dvh',
         width: '100%',
         overflowX: 'hidden',
-        background: 'linear-gradient(145deg, #071D49 0%, #0D47A1 45%, #EEF4FF 100%)',
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: isDesktop ? 'center' : 'flex-start',
-        padding: isDesktop ? '28px 32px' : isTabletOrLarger ? '24px 20px' : '12px',
-        boxSizing: 'border-box',
+        backgroundColor: '#FFFFFF',
+        display: 'grid',
+        gridTemplateColumns: isDesktop ? 'minmax(350px, 39%) minmax(0, 1fr)' : '1fr',
+        gridTemplateRows: isDesktop ? 'minmax(100dvh, auto)' : 'auto 1fr',
         fontFamily: "'Manrope', 'Plus Jakarta Sans', system-ui, sans-serif",
       }}
     >
-      <div
-        data-testid="registration-portal-shell"
+      {/* LEFT SIDE — INTEGRATED BRANDING */}
+      <aside
+        data-testid="registration-left-panel"
         style={{
-          width: '100%',
-          maxWidth: '1160px',
-          display: 'grid',
-          gridTemplateColumns: isDesktop ? 'minmax(320px, 440px) minmax(0, 1fr)' : '1fr',
-          borderRadius: isTabletOrLarger ? '24px' : '16px',
-          overflow: 'visible',
-          boxShadow: '0 28px 70px -18px rgba(7, 29, 73, 0.42)',
-          backgroundColor: '#FFFFFF',
+          position: 'relative',
+          overflow: 'hidden',
+          background: 'linear-gradient(165deg, #08204E 0%, #0D47A1 62%, #1565C0 100%)',
+          color: '#FFFFFF',
+          padding: isDesktop
+            ? isCompactDesktop
+              ? '26px 30px'
+              : '44px 42px'
+            : isTabletOrLarger
+              ? '22px 26px'
+              : '18px 16px',
+          borderRight: isDesktop ? '1px solid #0B357A' : 'none',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: isDesktop ? 'space-between' : 'flex-start',
+          gap: isDesktop ? (isCompactDesktop ? '18px' : '28px') : '14px',
+          boxSizing: 'border-box',
         }}
       >
-        {/* LEFT BRANDING PANEL */}
-        <aside
-          data-testid="registration-left-panel"
+        {/* Subtle Integrated Background Geometry (Blue & Yellow Brand Palette) */}
+        <div
+          aria-hidden="true"
           style={{
-            position: 'relative',
-            overflow: 'hidden',
-            background: 'linear-gradient(160deg, #09255A 0%, #0D47A1 58%, #1565C0 100%)',
-            color: '#FFFFFF',
-            padding: isDesktop ? '40px 34px' : isTabletOrLarger ? '28px 28px' : '22px 18px',
-            borderRadius: isDesktop
-              ? '24px 0 0 24px'
-              : isTabletOrLarger
-                ? '24px 24px 0 0'
-                : '16px 16px 0 0',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            gap: isDesktop ? '24px' : '16px',
-            boxSizing: 'border-box',
+            position: 'absolute',
+            top: '-100px',
+            right: '-100px',
+            width: '260px',
+            height: '260px',
+            borderRadius: '50%',
+            background: 'radial-gradient(circle, rgba(245, 184, 61, 0.22) 0%, rgba(245, 184, 61, 0) 70%)',
+            pointerEvents: 'none',
           }}
-        >
-          {/* Decorative Curved Background Shapes (Blue & Yellow Brand Palette) */}
-          <div
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              top: '-90px',
-              right: '-90px',
-              width: '240px',
-              height: '240px',
-              borderRadius: '50%',
-              background: 'radial-gradient(circle, rgba(245, 184, 61, 0.28) 0%, rgba(245, 184, 61, 0) 70%)',
-              pointerEvents: 'none',
-            }}
-          />
-          <div
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              bottom: '-110px',
-              left: '-80px',
-              width: '280px',
-              height: '280px',
-              borderRadius: '50%',
-              border: '32px solid rgba(255, 255, 255, 0.06)',
-              pointerEvents: 'none',
-            }}
-          />
+        />
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            bottom: '-120px',
+            left: '-90px',
+            width: '300px',
+            height: '300px',
+            borderRadius: '50%',
+            border: '28px solid rgba(255, 255, 255, 0.05)',
+            pointerEvents: 'none',
+          }}
+        />
 
-          <div style={{ position: 'relative', zIndex: 1 }}>
-            {/* Brand Logo Badge */}
+        <div style={{ position: 'relative', zIndex: 1 }}>
+          {/* Brand Header */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
+              marginBottom: isDesktop ? (isCompactDesktop ? '16px' : '24px') : '12px',
+            }}
+          >
             <div
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '10px',
                 backgroundColor: '#FFFFFF',
-                padding: '8px 14px',
-                borderRadius: '12px',
-                boxShadow: '0 8px 20px rgba(0, 0, 0, 0.16)',
-                marginBottom: isDesktop ? '24px' : '14px',
+                padding: '6px 12px',
+                borderRadius: '8px',
+                border: '1px solid rgba(255, 255, 255, 0.25)',
               }}
             >
               <img
                 src={cslTypographyLogo}
                 alt="Creator Space Lab"
-                style={{ height: '28px', width: 'auto', display: 'block', objectFit: 'contain' }}
+                style={{ height: isCompactDesktop ? '24px' : '28px', width: 'auto', display: 'block', objectFit: 'contain' }}
               />
             </div>
 
-            <div
+            <span
               style={{
-                display: 'inline-block',
-                marginLeft: '10px',
+                display: 'inline-flex',
+                alignItems: 'center',
                 padding: '4px 10px',
                 borderRadius: '9999px',
-                backgroundColor: 'rgba(245, 184, 61, 0.2)',
-                border: '1px solid rgba(245, 184, 61, 0.5)',
+                backgroundColor: 'rgba(245, 184, 61, 0.18)',
+                border: '1px solid rgba(245, 184, 61, 0.45)',
                 color: '#FDE68A',
-                fontSize: '11px',
+                fontSize: '10.5px',
                 fontWeight: 800,
-                letterSpacing: '0.06em',
+                letterSpacing: '0.07em',
                 textTransform: 'uppercase',
-                verticalAlign: 'middle',
-                marginBottom: isDesktop ? '14px' : '6px',
               }}
             >
               Creator Space Lab
-            </div>
-
-            <h1
-              style={{
-                fontSize: isDesktop ? '28px' : '22px',
-                fontWeight: 800,
-                margin: '0 0 10px 0',
-                lineHeight: 1.2,
-                letterSpacing: '-0.02em',
-                color: '#FFFFFF',
-              }}
-            >
-              CSL Assessment Portal
-            </h1>
-            <p
-              style={{
-                fontSize: '13.5px',
-                color: '#DBEAFE',
-                lineHeight: 1.55,
-                margin: 0,
-              }}
-            >
-              Register, authenticate, or recover your active examination session with verified institutional credentials.
-            </p>
+            </span>
           </div>
 
-          {/* Three Feature Highlights */}
-          <div
+          <h1
             style={{
-              position: 'relative',
-              zIndex: 1,
-              display: 'grid',
-              gridTemplateColumns: isDesktop ? '1fr' : isTabletOrLarger ? 'repeat(3, 1fr)' : '1fr',
-              gap: '12px',
+              fontSize: isCompactDesktop ? '25px' : isDesktop ? '31px' : '22px',
+              fontWeight: 800,
+              margin: '0 0 8px 0',
+              lineHeight: 1.18,
+              letterSpacing: '-0.02em',
+              color: '#FFFFFF',
             }}
           >
-            {featureHighlights.map((item) => (
-              <div
-                key={item.title}
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: '12px',
-                  padding: '12px 14px',
-                  borderRadius: '14px',
-                  backgroundColor: 'rgba(255, 255, 255, 0.1)',
-                  border: '1px solid rgba(255, 255, 255, 0.16)',
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: '32px',
-                    height: '32px',
-                    borderRadius: '9px',
-                    backgroundColor: '#F5B83D',
-                    color: '#0B2E6F',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: '16px',
-                    flexShrink: 0,
-                  }}
-                >
-                  {item.icon}
-                </span>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#FFFFFF', marginBottom: '2px' }}>
-                    {item.title}
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: '#DBEAFE', lineHeight: 1.4 }}>{item.desc}</div>
-                </div>
-              </div>
-            ))}
-          </div>
+            CSL Assessment Portal
+          </h1>
+          <p
+            style={{
+              fontSize: isCompactDesktop ? '13px' : '14px',
+              color: '#DBEAFE',
+              lineHeight: 1.5,
+              margin: 0,
+              maxWidth: '460px',
+            }}
+          >
+            Register, authenticate, or recover your examination session with verified institutional credentials.
+          </p>
+        </div>
 
-          {!isDesktop && (
-            <div
-              style={{
-                position: 'relative',
-                zIndex: 1,
-                fontSize: '11.5px',
-                color: '#FEF3C7',
-                backgroundColor: 'rgba(15, 23, 42, 0.28)',
-                borderRadius: '8px',
-                padding: '8px 12px',
-              }}
-            >
-              Note: Live exams require a laptop or desktop browser (min 1024px wide). Registration and account setup work cleanly on any screen size.
-            </div>
-          )}
-        </aside>
-
-        {/* RIGHT REGISTRATION / SIGN IN / RECOVER SESSION CARD */}
-        <section
-          data-testid="registration-right-panel"
+        {/* Three Feature Highlights */}
+        <div
           style={{
-            backgroundColor: '#FFFFFF',
-            padding: isDesktop ? '32px 36px' : isTabletOrLarger ? '28px 24px' : '20px 16px',
-            borderRadius: isDesktop
-              ? '0 24px 24px 0'
-              : isTabletOrLarger
-                ? '0 0 24px 24px'
-                : '0 0 16px 16px',
-            boxSizing: 'border-box',
-            minWidth: 0,
+            position: 'relative',
+            zIndex: 1,
+            display: 'grid',
+            gridTemplateColumns: isDesktop ? '1fr' : isTabletOrLarger ? 'repeat(3, minmax(0, 1fr))' : '1fr',
+            gap: isCompactDesktop ? '10px' : '12px',
           }}
         >
+          {featureHighlights.map(({ Icon, title, desc }) => (
+            <div
+              key={title}
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '11px',
+                padding: isCompactDesktop ? '10px 12px' : '12px 14px',
+                borderRadius: '10px',
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(255, 255, 255, 0.15)',
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '8px',
+                  backgroundColor: '#F5B83D',
+                  color: '#0B2E6F',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <Icon size={18} color="#0B2E6F" />
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '13px', fontWeight: 700, color: '#FFFFFF', marginBottom: '2px' }}>
+                  {title}
+                </div>
+                <div style={{ fontSize: '11.5px', color: '#DBEAFE', lineHeight: 1.38 }}>{desc}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 1,
+            fontSize: '11.5px',
+            color: isDesktop ? '#BFDBFE' : '#FEF3C7',
+            borderTop: '1px solid rgba(255, 255, 255, 0.14)',
+            paddingTop: isCompactDesktop ? '10px' : '12px',
+            lineHeight: 1.4,
+          }}
+        >
+          {isDesktop
+            ? 'Institutional Campus Assessment Platform · Secured Browser Delivery'
+            : 'Note: Live assessments require a laptop or desktop browser (min 1024px wide). Registration works cleanly on all devices.'}
+        </div>
+      </aside>
+
+      {/* RIGHT SIDE — INTEGRATED AUTHENTICATION & REGISTRATION WORKSPACE */}
+      <section
+        data-testid="registration-right-panel"
+        style={{
+          backgroundColor: '#FFFFFF',
+          padding: isDesktop
+            ? isCompactDesktop
+              ? '14px 32px'
+              : '32px 48px'
+            : isTabletOrLarger
+              ? '24px 28px'
+              : '18px 16px',
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: isDesktop ? 'center' : 'flex-start',
+          alignItems: 'center',
+          boxSizing: 'border-box',
+          minWidth: 0,
+        }}
+      >
+        <div style={{ width: '100%', maxWidth: '660px', boxSizing: 'border-box' }}>
           {/* Unified 3-Tab Navigation Header */}
           <div
             role="tablist"
@@ -1447,45 +1543,47 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
               display: 'grid',
               gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
               backgroundColor: '#F1F5F9',
-              padding: '4px',
-              borderRadius: '12px',
+              padding: '3px',
+              borderRadius: '10px',
               gap: '4px',
-              marginBottom: '22px',
+              marginBottom: isCompactDesktop ? '12px' : '18px',
             }}
           >
             {(
               [
-                { key: 'register', label: 'Registration' },
-                { key: 'login', label: 'Sign In' },
-                { key: 'recover', label: 'Recover Session' },
+                { key: 'register', label: 'Registration', Icon: UserPlusIcon },
+                { key: 'login', label: 'Sign In', Icon: LogInIcon },
+                { key: 'recover', label: 'Recover Session', Icon: RotateCcwIcon },
               ] as const
-            ).map((tab) => {
-              const isActive = activeAuthTab === tab.key;
+            ).map(({ key, label, Icon }) => {
+              const isActive = activeAuthTab === key;
               return (
                 <button
-                  key={tab.key}
+                  key={key}
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  onClick={() => switchAuthTab(tab.key)}
+                  onClick={() => switchAuthTab(key)}
                   style={{
-                    height: '40px',
-                    padding: '0 8px',
-                    borderRadius: '9px',
+                    height: isCompactDesktop ? '36px' : '38px',
+                    padding: isTabletOrLarger ? '0 10px' : '0 4px',
+                    borderRadius: '8px',
                     border: 'none',
-                    fontSize: isTabletOrLarger ? '13px' : '12px',
+                    fontSize: isTabletOrLarger ? '13px' : '11.5px',
                     fontWeight: 700,
                     cursor: 'pointer',
                     backgroundColor: isActive ? '#0D52D6' : 'transparent',
                     color: isActive ? '#FFFFFF' : '#475569',
-                    boxShadow: isActive ? '0 2px 6px rgba(13, 82, 214, 0.25)' : 'none',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: isTabletOrLarger ? '6px' : '4px',
                     whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    transition: 'all 0.15s ease',
+                    transition: 'background-color 0.15s ease, color 0.15s ease',
                   }}
                 >
-                  {tab.label}
+                  <Icon size={isTabletOrLarger ? 15 : 13} color={isActive ? '#FFFFFF' : '#0D52D6'} />
+                  <span>{label}</span>
                 </button>
               );
             })}
@@ -1494,11 +1592,19 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
           {/* ─── TAB 1: REGISTRATION FORM ─────────────────────────────────── */}
           {activeAuthTab === 'register' && (
             <>
-              <div style={{ marginBottom: '18px' }}>
-                <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 4px 0' }}>
+              <div style={{ marginBottom: isCompactDesktop ? '10px' : '14px' }}>
+                <h2
+                  style={{
+                    fontSize: isCompactDesktop ? '19px' : '21px',
+                    fontWeight: 800,
+                    color: '#0B2E6F',
+                    margin: '0 0 2px 0',
+                    lineHeight: 1.25,
+                  }}
+                >
                   Student Registration
                 </h2>
-                <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>
+                <p style={{ fontSize: '12.5px', color: '#64748B', margin: 0 }}>
                   Complete your academic profile to access your eligible assessment round.
                 </p>
               </div>
@@ -1506,11 +1612,11 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
               {resolvedInfo && (
                 <div
                   style={{
-                    padding: '10px 14px',
+                    padding: '8px 12px',
                     backgroundColor: '#EFF6FF',
                     border: '1px solid #BFDBFE',
-                    borderRadius: '10px',
-                    marginBottom: '16px',
+                    borderRadius: '8px',
+                    marginBottom: '10px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -1518,16 +1624,28 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: '10.5px', fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase' }}>
+                    <div style={{ fontSize: '10px', fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase' }}>
                       {resolvedInfo.type === 'DRIVE' || resolvedInfo.type === 'DRIVE_INVITATION'
                         ? 'Recruitment Drive Attached'
                         : 'Special Access Invite'}
                     </div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>
+                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0F172A' }}>
                       {resolvedInfo.name} ({resolvedInfo.code})
                     </div>
                   </div>
-                  <span style={{ fontSize: '12px', color: '#16A34A', fontWeight: 700 }}>✓ Active</span>
+                  <span
+                    style={{
+                      fontSize: '12px',
+                      color: '#16A34A',
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    <CheckIcon size={14} color="#16A34A" />
+                    <span>Active</span>
+                  </span>
                 </div>
               )}
 
@@ -1538,25 +1656,34 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                     backgroundColor: '#FEF2F2',
                     border: '1px solid #FECACA',
                     color: '#991B1B',
-                    padding: '12px 14px',
-                    borderRadius: '10px',
-                    fontSize: '13px',
-                    lineHeight: 1.5,
-                    marginBottom: '16px',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    fontSize: '12.5px',
+                    lineHeight: 1.4,
+                    marginBottom: '10px',
                   }}
                 >
                   <strong>Registration Notice:</strong> {error}
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <form
+                onSubmit={handleSubmit}
+                noValidate
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: isCompactDesktop ? '10px' : '14px',
+                }}
+              >
+                {/* Personal Details Section */}
                 <div>
                   <h3 style={sectionTitleStyle}>Personal Details</h3>
                   <div
                     style={{
                       display: 'grid',
                       gridTemplateColumns: isTabletOrLarger ? 'repeat(2, minmax(0, 1fr))' : '1fr',
-                      gap: '14px',
+                      gap: isCompactDesktop ? '8px 12px' : '10px 14px',
                     }}
                   >
                     {/* Full Name */}
@@ -1615,21 +1742,41 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                       )}
                     </div>
 
-                    {/* College / Institution Dropdown (Aligned Height & Icon Placement - BUG-005) */}
+                    {/* College / Institution Dropdown */}
                     <div style={{ position: 'relative' }}>
                       <label htmlFor="college_search_input" style={labelStyle}>
                         <span>College / Institution *</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowRequestCollegeModal(true);
+                            setCollegeRequestSuccess('');
+                            setCollegeRequestError('');
+                          }}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            color: '#0D52D6',
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                          }}
+                        >
+                          Institution not listed?
+                        </button>
                       </label>
 
                       {selectedCollegeName ? (
                         <div
                           style={{
-                            height: '44px',
+                            height: '40px',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
-                            padding: '0 12px',
-                            borderRadius: '10px',
+                            padding: '0 10px',
+                            borderRadius: '8px',
                             border: '1.5px solid #0D52D6',
                             backgroundColor: '#EFF6FF',
                             fontSize: '13.5px',
@@ -1639,7 +1786,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                            <span aria-hidden="true">🏛️</span>
+                            <CollegesIcon size={15} color="#0D52D6" style={{ flexShrink: 0 }} />
                             <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                               {selectedCollegeName}
                             </span>
@@ -1654,20 +1801,20 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                               border: 'none',
                               color: '#475569',
                               cursor: 'pointer',
-                              fontSize: '15px',
-                              padding: '0 4px',
-                              lineHeight: 1,
+                              padding: '2px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
                               flexShrink: 0,
                             }}
                           >
-                            ✕
+                            <CloseIcon size={14} />
                           </button>
                         </div>
                       ) : (
                         <div>
                           <div
                             style={{
-                              height: '44px',
+                              height: '40px',
                               display: 'flex',
                               alignItems: 'center',
                               border:
@@ -1676,15 +1823,14 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                                   : isCollegeDropdownOpen
                                     ? '1.5px solid #0D52D6'
                                     : '1px solid #CBD5E1',
-                              borderRadius: '10px',
+                              borderRadius: '8px',
                               backgroundColor: collegesLoading ? '#F8FAFC' : '#FFFFFF',
                               padding: '0 10px',
                               boxSizing: 'border-box',
+                              gap: '8px',
                             }}
                           >
-                            <span aria-hidden="true" style={{ fontSize: '13px', color: '#94A3B8', marginRight: '8px', flexShrink: 0 }}>
-                              🔍
-                            </span>
+                            <SearchIcon size={15} color="#0D52D6" style={{ flexShrink: 0 }} />
                             <input
                               id="college_search_input"
                               type="text"
@@ -1710,9 +1856,24 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                               type="button"
                               aria-label="Toggle college dropdown"
                               onClick={() => setIsCollegeDropdownOpen(!isCollegeDropdownOpen)}
-                              style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: '4px', flexShrink: 0 }}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#64748B',
+                                cursor: 'pointer',
+                                padding: '2px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                flexShrink: 0,
+                              }}
                             >
-                              {isCollegeDropdownOpen ? '▲' : '▼'}
+                              <ChevronDownIcon
+                                size={15}
+                                style={{
+                                  transform: isCollegeDropdownOpen ? 'rotate(180deg)' : 'none',
+                                  transition: 'transform 150ms ease',
+                                }}
+                              />
                             </button>
                           </div>
 
@@ -1720,16 +1881,16 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                             <div
                               style={{
                                 position: 'absolute',
-                                top: '68px',
+                                top: '62px',
                                 left: 0,
                                 right: 0,
                                 zIndex: 100,
-                                maxHeight: '220px',
+                                maxHeight: '210px',
                                 overflowY: 'auto',
                                 backgroundColor: '#FFFFFF',
                                 border: '1px solid #CBD5E1',
-                                borderRadius: '10px',
-                                boxShadow: '0 12px 24px -4px rgba(15, 23, 42, 0.16)',
+                                borderRadius: '8px',
+                                boxShadow: '0 10px 20px -4px rgba(15, 23, 42, 0.14)',
                               }}
                             >
                               {collegesLoading ? (
@@ -1759,7 +1920,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                                       key={col.id}
                                       onClick={() => handleSelectCollege(col)}
                                       style={{
-                                        padding: '10px 12px',
+                                        padding: '9px 12px',
                                         borderBottom: '1px solid #F1F5F9',
                                         cursor: 'pointer',
                                         display: 'flex',
@@ -1784,65 +1945,35 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                         </div>
                       )}
 
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
-                        {(fieldErrors.college_id || fieldErrors.college) ? (
-                          <span id="college_id-error" role="alert" style={{ ...fieldErrStyle, marginTop: 0 }}>
-                            {fieldErrors.college_id || fieldErrors.college}
-                          </span>
-                        ) : (
-                          <span />
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowRequestCollegeModal(true);
-                            setCollegeRequestSuccess('');
-                            setCollegeRequestError('');
-                          }}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            padding: 0,
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            color: '#0D52D6',
-                            cursor: 'pointer',
-                            textDecoration: 'underline',
-                          }}
-                        >
-                          Institution not listed?
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* College Email */}
-                    <div>
-                      <label htmlFor="email" style={labelStyle}>
-                        <span>College Email *</span>
-                      </label>
-                      <input
-                        id="email"
-                        name="email"
-                        type="email"
-                        required
-                        maxLength={254}
-                        value={formData.email}
-                        onChange={handleChange}
-                        onBlur={() => handleBlur('email')}
-                        placeholder="student@college.edu"
-                        aria-invalid={Boolean(fieldErrors.email)}
-                        style={getInputStyle(Boolean(fieldErrors.email))}
-                      />
-                      {fieldErrors.email && (
-                        <span id="email-error" role="alert" style={fieldErrStyle}>
-                          {fieldErrors.email}
+                      {(fieldErrors.college_id || fieldErrors.college) && (
+                        <span id="college_id-error" role="alert" style={fieldErrStyle}>
+                          {fieldErrors.college_id || fieldErrors.college}
                         </span>
                       )}
                     </div>
 
-                    {/* Dependent Department Dropdown (Part 5.3) */}
+                    {/* Year of Study */}
                     <div>
-                      <label htmlFor="department_id" style={labelStyle}>
+                      <label htmlFor="year_of_study" style={labelStyle}>
+                        <span>Year of Study *</span>
+                      </label>
+                      <select
+                        id="year_of_study"
+                        name="year_of_study"
+                        value={formData.year_of_study}
+                        onChange={handleChange}
+                        style={getInputStyle(false)}
+                      >
+                        <option value="1st Year">1st Year</option>
+                        <option value="2nd Year">2nd Year</option>
+                        <option value="3rd Year">3rd Year</option>
+                        <option value="Final Year">Final Year</option>
+                      </select>
+                    </div>
+
+                    {/* Dependent Department Dropdown */}
+                    <div>
+                      <label htmlFor={deptLabelFor} style={labelStyle}>
                         <span>Department / Course *</span>
                       </label>
                       {!formData.college_id ? (
@@ -1906,7 +2037,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                       )}
                     </div>
 
-                    {/* Dependent Section Dropdown (Part 5.3) */}
+                    {/* Dependent Section Dropdown */}
                     <div>
                       <label htmlFor="section_id" style={labelStyle}>
                         <span>
@@ -1967,75 +2098,127 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                         <span role="alert" style={fieldErrStyle}>{fieldErrors.section_id}</span>
                       )}
                     </div>
+                  </div>
+                </div>
 
-                    {/* Year of Study */}
+                {/* Contact Information Section */}
+                <div>
+                  <h3 style={sectionTitleStyle}>Contact Information</h3>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: isTabletOrLarger ? 'repeat(2, minmax(0, 1fr))' : '1fr',
+                      gap: isCompactDesktop ? '8px 12px' : '10px 14px',
+                    }}
+                  >
+                    {/* College Email */}
                     <div>
-                      <label htmlFor="year_of_study" style={labelStyle}>
-                        <span>Year of Study *</span>
+                      <label htmlFor="email" style={labelStyle}>
+                        <span>College Email *</span>
                       </label>
-                      <select
-                        id="year_of_study"
-                        name="year_of_study"
-                        value={formData.year_of_study}
-                        onChange={handleChange}
-                        style={getInputStyle(false)}
-                      >
-                        <option value="1st Year">1st Year</option>
-                        <option value="2nd Year">2nd Year</option>
-                        <option value="3rd Year">3rd Year</option>
-                        <option value="Final Year">Final Year</option>
-                      </select>
+                      {renderIconPrefixBox(
+                        Boolean(fieldErrors.email),
+                        <MailIcon size={15} color="#0D52D6" />,
+                        <input
+                          id="email"
+                          name="email"
+                          type="email"
+                          required
+                          maxLength={254}
+                          value={formData.email}
+                          onChange={handleChange}
+                          onBlur={() => handleBlur('email')}
+                          placeholder="student@college.edu"
+                          aria-invalid={Boolean(fieldErrors.email)}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            border: 'none',
+                            outline: 'none',
+                            fontSize: '13.5px',
+                            color: '#0F172A',
+                            backgroundColor: 'transparent',
+                          }}
+                        />
+                      )}
+                      {fieldErrors.email && (
+                        <span id="email-error" role="alert" style={fieldErrStyle}>
+                          {fieldErrors.email}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Mobile Phone Number (Strict 10-digit mobile - BUG-006) */}
+                    <div>
+                      <label htmlFor="phone_number" style={labelStyle}>
+                        <span>Mobile Phone Number *</span>
+                        <span style={{ fontSize: '11px', color: '#94A3B8', fontWeight: 500 }}>
+                          {formData.phone_number.length}/10 digits
+                        </span>
+                      </label>
+                      {renderIconPrefixBox(
+                        Boolean(fieldErrors.phone_number),
+                        <PhoneIcon size={15} color="#0D52D6" />,
+                        <input
+                          id="phone_number"
+                          name="phone_number"
+                          type="tel"
+                          inputMode="numeric"
+                          pattern="[0-9]{10}"
+                          required
+                          maxLength={10}
+                          value={formData.phone_number}
+                          onChange={handleChange}
+                          onPaste={handlePhonePaste}
+                          onBlur={() => handleBlur('phone_number')}
+                          placeholder="10-digit Indian mobile (e.g. 9876543210)"
+                          aria-invalid={Boolean(fieldErrors.phone_number)}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            border: 'none',
+                            outline: 'none',
+                            fontSize: '13.5px',
+                            color: '#0F172A',
+                            backgroundColor: 'transparent',
+                          }}
+                        />
+                      )}
+                      {fieldErrors.phone_number && (
+                        <span id="phone_number-error" role="alert" style={fieldErrStyle}>
+                          {fieldErrors.phone_number}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Contact Information Section (Strict 10-digit mobile - BUG-006) */}
-                <div>
-                  <h3 style={sectionTitleStyle}>Contact Information</h3>
-                  <div>
-                    <label htmlFor="phone_number" style={labelStyle}>
-                      <span>Mobile Phone Number *</span>
-                      <span style={{ fontSize: '11px', color: '#94A3B8', fontWeight: 500 }}>
-                        {formData.phone_number.length}/10 digits
-                      </span>
-                    </label>
-                    <input
-                      id="phone_number"
-                      name="phone_number"
-                      type="tel"
-                      inputMode="numeric"
-                      pattern="[0-9]{10}"
-                      required
-                      maxLength={10}
-                      value={formData.phone_number}
-                      onChange={handleChange}
-                      onPaste={handlePhonePaste}
-                      onBlur={() => handleBlur('phone_number')}
-                      placeholder="10-digit Indian mobile number (e.g. 9876543210)"
-                      aria-invalid={Boolean(fieldErrors.phone_number)}
-                      style={getInputStyle(Boolean(fieldErrors.phone_number))}
-                    />
-                    {fieldErrors.phone_number && (
-                      <span id="phone_number-error" role="alert" style={fieldErrStyle}>
-                        {fieldErrors.phone_number}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Optional Drive / Event Access Code (Retained cleanly per BUG-004 & Mockup) */}
+                {/* Optional Drive / Event Access Code */}
                 <div
                   style={{
                     backgroundColor: '#F8FAFC',
                     border: '1px solid #E2E8F0',
-                    borderRadius: '12px',
-                    padding: '14px',
+                    borderRadius: '8px',
+                    padding: isCompactDesktop ? '8px 12px' : '10px 12px',
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                    <label htmlFor="drive_code_input" style={{ fontSize: '12px', fontWeight: 700, color: '#334155' }}>
-                      Drive / Event Access Code{' '}
-                      <span style={{ fontWeight: 500, color: '#64748B' }}>(Optional)</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px', gap: '8px' }}>
+                    <label
+                      htmlFor="drive_code_input"
+                      style={{
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        color: '#334155',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                      }}
+                    >
+                      <TicketIcon size={14} color="#0D52D6" />
+                      <span>
+                        Drive / Event Access Code{' '}
+                        <span style={{ fontWeight: 500, color: '#64748B' }}>(Optional)</span>
+                      </span>
                     </label>
                     {eightDigitCode && (
                       <button
@@ -2049,7 +2232,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                           background: 'none',
                           border: 'none',
                           color: '#DC2626',
-                          fontSize: '11.5px',
+                          fontSize: '11px',
                           fontWeight: 600,
                           cursor: 'pointer',
                           padding: 0,
@@ -2059,28 +2242,53 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                       </button>
                     )}
                   </div>
-                  <input
-                    id="drive_code_input"
-                    type="text"
-                    maxLength={24}
-                    placeholder="e.g. 84920147 (optional)"
-                    value={eightDigitCode}
-                    onChange={(e) => {
-                      const val = e.target.value.trim();
-                      setEightDigitCode(val);
-                      setDriveCode(val);
-                    }}
+                  <div
                     style={{
-                      ...getInputStyle(false),
-                      border: eightDigitCode ? '1.5px solid #0D52D6' : '1px solid #CBD5E1',
-                      fontWeight: eightDigitCode ? 700 : 400,
+                      display: 'grid',
+                      gridTemplateColumns: isTabletOrLarger ? 'minmax(180px, 230px) 1fr' : '1fr',
+                      alignItems: 'center',
+                      gap: '10px',
                     }}
-                  />
-                  <span style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'block' }}>
-                    {eightDigitCode
-                      ? '✓ Your registration will be linked to this drive / event.'
-                      : 'Leave blank to register directly for assessments assigned to your college.'}
-                  </span>
+                  >
+                    <input
+                      id="drive_code_input"
+                      type="text"
+                      maxLength={24}
+                      placeholder="e.g. 84920147 (optional)"
+                      value={eightDigitCode}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        setEightDigitCode(val);
+                        setDriveCode(val);
+                      }}
+                      style={{
+                        ...getInputStyle(false),
+                        height: '36px',
+                        lineHeight: '34px',
+                        border: eightDigitCode ? '1.5px solid #0D52D6' : '1px solid #CBD5E1',
+                        fontWeight: eightDigitCode ? 700 : 400,
+                      }}
+                    />
+                    <span
+                      style={{
+                        fontSize: '11.5px',
+                        color: eightDigitCode ? '#15803D' : '#64748B',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        lineHeight: 1.35,
+                      }}
+                    >
+                      {eightDigitCode ? (
+                        <>
+                          <CheckIcon size={14} color="#16A34A" style={{ flexShrink: 0 }} />
+                          <span>Your registration will be linked to this drive / event.</span>
+                        </>
+                      ) : (
+                        'Leave blank to register directly for assessments assigned to your college.'
+                      )}
+                    </span>
+                  </div>
                 </div>
 
                 <button
@@ -2088,26 +2296,30 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                   disabled={loading}
                   style={{
                     width: '100%',
-                    height: '46px',
+                    height: '42px',
                     background: loading ? '#94A3B8' : 'linear-gradient(135deg, #0B2E6F 0%, #0D52D6 100%)',
                     color: '#FFFFFF',
                     border: 'none',
-                    borderRadius: '10px',
-                    fontSize: '14.5px',
+                    borderRadius: '8px',
+                    fontSize: '14px',
                     fontWeight: 700,
                     cursor: loading ? 'not-allowed' : 'pointer',
-                    boxShadow: loading ? 'none' : '0 6px 16px rgba(13, 82, 214, 0.25)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
                   }}
                 >
-                  {loading ? 'Validating Registration...' : 'Register & Continue to Assessment →'}
+                  <span>{loading ? 'Validating Registration...' : 'Register & Continue to Assessment'}</span>
+                  {!loading && <ArrowRightIcon size={16} color="#FFFFFF" />}
                 </button>
               </form>
 
               {/* Consistent Footer Navigation Links */}
               <div
                 style={{
-                  marginTop: '18px',
-                  paddingTop: '14px',
+                  marginTop: isCompactDesktop ? '10px' : '14px',
+                  paddingTop: isCompactDesktop ? '10px' : '12px',
                   borderTop: '1px solid #E2E8F0',
                   display: 'flex',
                   flexWrap: 'wrap',
@@ -2141,10 +2353,10 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
             </>
           )}
 
-          {/* ─── TAB 2: SIGN IN (Aligned to Portal Card - BUG-002) ────────── */}
+          {/* ─── TAB 2: SIGN IN ───────────────────────────────────────────── */}
           {activeAuthTab === 'login' && (
             <div data-testid="signin-tab-panel">
-              <div style={{ marginBottom: '20px' }}>
+              <div style={{ marginBottom: '18px' }}>
                 <span
                   style={{
                     display: 'inline-block',
@@ -2160,7 +2372,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                 >
                   Returning Candidate
                 </span>
-                <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 4px 0' }}>
+                <h2 style={{ fontSize: '21px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 4px 0' }}>
                   Sign In to Your Assessment
                 </h2>
                 <p style={{ fontSize: '13px', color: '#64748B', margin: 0 }}>
@@ -2175,18 +2387,18 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                     backgroundColor: '#FEF2F2',
                     border: '1px solid #FECACA',
                     color: '#991B1B',
-                    padding: '12px 14px',
-                    borderRadius: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
                     fontSize: '13px',
-                    lineHeight: 1.5,
-                    marginBottom: '16px',
+                    lineHeight: 1.45,
+                    marginBottom: '14px',
                   }}
                 >
                   <strong>Sign-In Notice:</strong> {loginError}
                 </div>
               )}
 
-              <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <form onSubmit={handleLoginSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
                   <label htmlFor="login_register_number" style={labelStyle}>
                     <span>Register / Roll Number *</span>
@@ -2205,14 +2417,26 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                   <label htmlFor="login_email" style={labelStyle}>
                     <span>Registered College Email *</span>
                   </label>
-                  <input
-                    id="login_email"
-                    type="email"
-                    placeholder="e.g. student@college.edu"
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
-                    style={getInputStyle(false)}
-                  />
+                  {renderIconPrefixBox(
+                    false,
+                    <MailIcon size={15} color="#0D52D6" />,
+                    <input
+                      id="login_email"
+                      type="email"
+                      placeholder="e.g. student@college.edu"
+                      value={loginEmail}
+                      onChange={(e) => setLoginEmail(e.target.value)}
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        border: 'none',
+                        outline: 'none',
+                        fontSize: '13.5px',
+                        color: '#0F172A',
+                        backgroundColor: 'transparent',
+                      }}
+                    />
+                  )}
                 </div>
 
                 <button
@@ -2220,25 +2444,30 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                   disabled={loginLoading}
                   style={{
                     width: '100%',
-                    height: '46px',
+                    height: '42px',
                     background: loginLoading ? '#94A3B8' : 'linear-gradient(135deg, #0B2E6F 0%, #0D52D6 100%)',
                     color: '#FFFFFF',
                     border: 'none',
-                    borderRadius: '10px',
-                    fontSize: '14.5px',
+                    borderRadius: '8px',
+                    fontSize: '14px',
                     fontWeight: 700,
                     cursor: loginLoading ? 'not-allowed' : 'pointer',
                     marginTop: '4px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
                   }}
                 >
-                  {loginLoading ? 'Verifying Credentials...' : 'Sign In & Access Assessment →'}
+                  <span>{loginLoading ? 'Verifying Credentials...' : 'Sign In & Access Assessment'}</span>
+                  {!loginLoading && <ArrowRightIcon size={16} color="#FFFFFF" />}
                 </button>
               </form>
 
               <div
                 style={{
-                  marginTop: '20px',
-                  paddingTop: '14px',
+                  marginTop: '18px',
+                  paddingTop: '12px',
                   borderTop: '1px solid #E2E8F0',
                   display: 'flex',
                   flexWrap: 'wrap',
@@ -2251,25 +2480,47 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                 <button
                   type="button"
                   onClick={() => switchAuthTab('register')}
-                  style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer' }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    color: '#0D52D6',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                  }}
                 >
-                  ← New Candidate Registration
+                  <ArrowLeftIcon size={14} color="#0D52D6" />
+                  <span>New Candidate Registration</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => switchAuthTab('recover')}
-                  style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer' }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    color: '#0D52D6',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                  }}
                 >
-                  Interrupted exam? Recover Session →
+                  <span>Interrupted exam? Recover Session</span>
+                  <ArrowRightIcon size={14} color="#0D52D6" />
                 </button>
               </div>
             </div>
           )}
 
-          {/* ─── TAB 3: RECOVER SESSION (Aligned + Fixed URL - BUG-003 & Part 4) */}
+          {/* ─── TAB 3: RECOVER SESSION ───────────────────────────────────── */}
           {activeAuthTab === 'recover' && (
             <div data-testid="recover-tab-panel">
-              <div style={{ marginBottom: '20px' }}>
+              <div style={{ marginBottom: '18px' }}>
                 <span
                   style={{
                     display: 'inline-block',
@@ -2286,7 +2537,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                 >
                   Emergency Session Recovery
                 </span>
-                <h2 style={{ fontSize: '20px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 4px 0' }}>
+                <h2 style={{ fontSize: '21px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 4px 0' }}>
                   Recover In-Flight Attempt
                 </h2>
                 <p style={{ fontSize: '13px', color: '#64748B', margin: 0, lineHeight: 1.5 }}>
@@ -2301,18 +2552,18 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                     backgroundColor: '#FEF2F2',
                     border: '1px solid #FECACA',
                     color: '#991B1B',
-                    padding: '12px 14px',
-                    borderRadius: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
                     fontSize: '13px',
-                    lineHeight: 1.5,
-                    marginBottom: '16px',
+                    lineHeight: 1.45,
+                    marginBottom: '14px',
                   }}
                 >
                   <strong>Recovery Notice:</strong> {recoveryError}
                 </div>
               )}
 
-              <form onSubmit={handleRecoverySubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <form onSubmit={handleRecoverySubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div>
                   <label htmlFor="recover_register_number" style={labelStyle}>
                     <span>Register / Roll Number *</span>
@@ -2341,7 +2592,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                     required
                     style={getInputStyle(false)}
                   />
-                  <span style={{ fontSize: '11.5px', color: '#64748B', marginTop: '5px', display: 'block' }}>
+                  <span style={{ fontSize: '11.5px', color: '#64748B', marginTop: '4px', display: 'block' }}>
                     Self-service recovery is limited to 1 time per attempt unless extra recovery is granted by an administrator.
                   </span>
                 </div>
@@ -2351,25 +2602,30 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                   disabled={recoveryLoading}
                   style={{
                     width: '100%',
-                    height: '46px',
+                    height: '42px',
                     background: recoveryLoading ? '#94A3B8' : 'linear-gradient(135deg, #0B2E6F 0%, #0D52D6 100%)',
                     color: '#FFFFFF',
                     border: 'none',
-                    borderRadius: '10px',
-                    fontSize: '14.5px',
+                    borderRadius: '8px',
+                    fontSize: '14px',
                     fontWeight: 700,
                     cursor: recoveryLoading ? 'not-allowed' : 'pointer',
                     marginTop: '4px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
                   }}
                 >
-                  {recoveryLoading ? 'Verifying & Restoring Session...' : 'Restore Examination Session →'}
+                  <span>{recoveryLoading ? 'Verifying & Restoring Session...' : 'Restore Examination Session'}</span>
+                  {!recoveryLoading && <ArrowRightIcon size={16} color="#FFFFFF" />}
                 </button>
               </form>
 
               <div
                 style={{
-                  marginTop: '20px',
-                  paddingTop: '14px',
+                  marginTop: '18px',
+                  paddingTop: '12px',
                   borderTop: '1px solid #E2E8F0',
                   display: 'flex',
                   flexWrap: 'wrap',
@@ -2382,22 +2638,44 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                 <button
                   type="button"
                   onClick={() => switchAuthTab('register')}
-                  style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer' }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    color: '#0D52D6',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                  }}
                 >
-                  ← Back to Registration
+                  <ArrowLeftIcon size={14} color="#0D52D6" />
+                  <span>Back to Registration</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => switchAuthTab('login')}
-                  style={{ background: 'none', border: 'none', padding: 0, color: '#0D52D6', fontWeight: 700, cursor: 'pointer' }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    color: '#0D52D6',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                  }}
                 >
-                  Already registered? Sign In →
+                  <span>Already registered? Sign In</span>
+                  <ArrowRightIcon size={14} color="#0D52D6" />
                 </button>
               </div>
             </div>
           )}
-        </section>
-      </div>
+        </div>
+      </section>
 
       {/* Institution Addition Request Modal */}
       {showRequestCollegeModal && (
@@ -2429,10 +2707,19 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
               </h3>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => setShowRequestCollegeModal(false)}
-                style={{ background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#64748B' }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                  color: '#64748B',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: '4px',
+                }}
               >
-                ✕
+                <CloseIcon size={18} />
               </button>
             </div>
             <p style={{ fontSize: '12.5px', color: '#64748B', lineHeight: 1.5, margin: '0 0 16px 0' }}>
@@ -2440,7 +2727,10 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
             </p>
             {collegeRequestSuccess ? (
               <div style={{ padding: '12px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', color: '#065F46', fontSize: '13px' }}>
-                ✓ {collegeRequestSuccess}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <CheckIcon size={15} color="#059669" />
+                  <span>{collegeRequestSuccess}</span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowRequestCollegeModal(false)}

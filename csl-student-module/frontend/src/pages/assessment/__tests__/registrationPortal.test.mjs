@@ -70,8 +70,11 @@ test('Registration UI preserves mockup features, removes Drive Link clutter, and
   assert.match(regSource, /id="department_id"/);
   assert.match(regSource, /id="section_id"/);
 
-  // BUG-001 & BUG-005 & BUG-006: responsive breakpoints, uniform 44px inputs, exact 10-digit mobile
-  assert.match(regSource, /height:\s*'44px'/);
+  // Full-page integrated layout (no floating card shadow/radius), uniform 40px inputs, exact 10-digit mobile, SVG icons (no emojis)
+  assert.match(regSource, /minHeight:\s*'100dvh'/);
+  assert.doesNotMatch(regSource, /boxShadow:\s*'0 28px 70px/);
+  assert.doesNotMatch(regSource, /🛡️|💻|📊|🔍|🏛️|⏱|🎯|🔁/);
+  assert.match(regSource, /height:\s*'40px'/);
   assert.match(regSource, /maxLength=\{10\}/);
   assert.match(regSource, /onPaste=\{handlePhonePaste\}/);
   assert.match(regSource, /isDesktop/);
