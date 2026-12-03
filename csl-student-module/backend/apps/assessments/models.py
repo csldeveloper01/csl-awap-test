@@ -780,6 +780,39 @@ class AssessmentPoolSource(models.Model):
         return f"{self.assessment.code} from {self.pool.code}"
 
 
+class AssessmentPoolSectionMapping(models.Model):
+    """
+    Assessment-scoped mapping from a canonical QuestionPool source section group
+    to a target AssessmentSectionAllocation within the assessment.
+    Preserves QuestionBank.section globally while enabling flexible multi-group
+    or multi-pool composition per assessment.
+    """
+    assessment = models.ForeignKey(Assessment, on_delete=models.CASCADE, related_name="pool_section_mappings")
+    pool_source = models.ForeignKey(AssessmentPoolSource, on_delete=models.CASCADE, related_name="section_mappings")
+    source_section = models.ForeignKey(AssessmentSection, on_delete=models.PROTECT, related_name="source_pool_mappings")
+    target_section = models.ForeignKey(AssessmentSection, on_delete=models.PROTECT, related_name="target_pool_mappings")
+    is_enabled = models.BooleanField(default=True)
+    question_quota = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Optional quota drawn specifically from this pool group into the target section",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["assessment", "pool_source", "source_section"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["pool_source", "source_section"],
+                name="uniq_pool_source_section_mapping",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.assessment.code}: {self.pool_source.pool.code}[{self.source_section.code}] -> {self.target_section.code}"
+
+
 
 class Candidate(models.Model):
     """
@@ -1845,7 +1878,9 @@ class CodeSubmission(models.Model):
     class ReviewStatus(models.TextChoices):
         PENDING_REVIEW = "PENDING_REVIEW", "Pending Review"
         UNDER_REVIEW = "UNDER_REVIEW", "Under Review"
-        AUTO_BROWSER_EVALUATED = "AUTO_BROWSER_EVALUATED", "Browser Evaluated (Unverified)"
+        EVALUATION_IN_PROGRESS = "EVALUATION_IN_PROGRESS", "Evaluation In Progress"
+        AUTO_BROWSER_EVALUATED = "AUTO_BROWSER_EVALUATED", "Automatically Evaluated"
+        EVALUATION_FAILED = "EVALUATION_FAILED", "Evaluation Failed"
         MANUALLY_ACCEPTED = "MANUALLY_ACCEPTED", "Manually Accepted"
         MANUALLY_REJECTED = "MANUALLY_REJECTED", "Manually Rejected"
         MANUALLY_SCORED = "MANUALLY_SCORED", "Manually Scored"

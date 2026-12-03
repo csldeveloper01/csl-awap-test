@@ -74,7 +74,7 @@ export const adminKeys = {
   config: ['admin', 'config'] as const,
   users: ['admin', 'users'] as const,
   liveAttemptsRoot: ['admin', 'live-attempts'] as const,
-  liveAttemptsList: (filters: { state?: string; search?: string }) =>
+  liveAttemptsList: (filters: { state?: string; search?: string; coding_eval_status?: string }) =>
     ['admin', 'live-attempts', 'list', filters] as const,
   resultsRoot: ['admin', 'results'] as const,
   integrityEventsRoot: ['admin', 'integrity-events'] as const,

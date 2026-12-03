@@ -800,7 +800,7 @@ def _build_admin_assessment_queryset():
             Prefetch(
                 "pool_sources",
                 queryset=AssessmentPoolSource.objects.filter(pool__is_active=True)
-                .select_related("pool")
+                .select_related("pool", "section")
                 .prefetch_related(
                     Prefetch(
                         "pool__items",
@@ -818,6 +818,9 @@ def _build_admin_assessment_queryset():
                     )
                 ),
             ),
+            "pool_section_mappings__source_section",
+            "pool_section_mappings__target_section",
+            "pool_section_mappings__pool_source",
         )
     )
 
@@ -2792,26 +2795,24 @@ class AdminLiveAttemptsView(APIView):
     permission_classes = [IsCSLAdminUser]
 
     def get(self, request):
-        pending_code_subquery = CodeSubmission.objects.filter(
-            attempt_id=OuterRef("pk"),
-            review_status__in=[
-                CodeSubmission.ReviewStatus.PENDING_REVIEW,
-                CodeSubmission.ReviewStatus.UNDER_REVIEW,
-            ],
-        )
         queryset = (
             AssessmentAttempt.objects.filter(is_simulation=False)
             .select_related("candidate__college_ref", "assessment", "config")
-            .prefetch_related("assessment__section_allocations")
+            .prefetch_related(
+                "assessment__section_allocations",
+                "code_submissions__programming_question",
+            )
             .annotate(
                 annotated_answered_count=Count(
                     "question_snapshots",
-                    filter=~Q(question_snapshots__selected_option=""),
+                    filter=(
+                        ~Q(question_snapshots__selected_option="")
+                        | (Q(question_snapshots__programming_data__isnull=False) & Q(question_snapshots__answered_at__isnull=False))
+                    ),
                     distinct=True,
                 ),
                 annotated_total_questions=Count("question_snapshots", distinct=True),
                 annotated_integrity_events_count=Count("integrity_events", distinct=True),
-                annotated_pending_code_eval=Exists(pending_code_subquery),
             )
             .order_by("-created_at")
         )
@@ -2863,6 +2864,24 @@ class AdminLiveAttemptsView(APIView):
             queryset = queryset.filter(
                 state=AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION
             )
+        elif filter_preset == "evaluation_failed":
+            queryset = queryset.filter(
+                code_submissions__review_status=CodeSubmission.ReviewStatus.EVALUATION_FAILED
+            ).distinct()
+        elif filter_preset == "auto_evaluated":
+            queryset = queryset.filter(
+                code_submissions__review_status=CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED
+            ).distinct()
+
+        coding_eval_status_filter = request.query_params.get("coding_eval_status", "").strip().upper()
+        if coding_eval_status_filter in ("AUTO_EVALUATED", "EVALUATION_FAILED", "IN_PROGRESS", "MANUAL_REVIEW_REQUIRED", "FINALIZED", "NONE"):
+            from .services import get_attempt_coding_evaluation_summary
+            matching_ids = [
+                att.id
+                for att in queryset[:300]
+                if get_attempt_coding_evaluation_summary(att)["coding_eval_status"] == coding_eval_status_filter
+            ]
+            queryset = queryset.filter(id__in=matching_ids)
 
         page = request.query_params.get("page")
         if page:
@@ -2893,7 +2912,11 @@ class AdminAttemptReviewView(APIView):
     def get(self, request, attempt_id):
         attempt = get_object_or_404(
             AssessmentAttempt.objects.select_related("candidate__college_ref", "assessment").prefetch_related(
-                "question_snapshots__question", "integrity_events"
+                "question_snapshots__question__programming_details",
+                "integrity_events",
+                "code_submissions__programming_question__question",
+                "code_submissions__test_results__test_case",
+                "assessment__section_allocations__section",
             ),
             id=attempt_id,
         )
@@ -3016,9 +3039,23 @@ class AdminCodeSubmissionReviewView(APIView):
         if raw_status in (
             CodeSubmission.ReviewStatus.PENDING_REVIEW,
             CodeSubmission.ReviewStatus.UNDER_REVIEW,
+            CodeSubmission.ReviewStatus.EVALUATION_IN_PROGRESS,
         ):
             final_score = 0.0
             final_verdict = CodeSubmission.Verdict.PENDING
+        elif raw_status == CodeSubmission.ReviewStatus.EVALUATION_FAILED:
+            final_score = 0.0
+            final_verdict = CodeSubmission.Verdict.INTERNAL_ERROR
+        elif raw_status == CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED:
+            eval_summary = submission.evaluation_summary or {}
+            summary_score = float(eval_summary.get("score_awarded", submission.score_awarded or 0.0) or 0.0)
+            final_score = min(max(0.0, summary_score), max_marks)
+            summary_verdict = str(eval_summary.get("verdict") or submission.verdict or "").strip().upper()
+            final_verdict = (
+                summary_verdict
+                if summary_verdict in CodeSubmission.Verdict.values
+                else (CodeSubmission.Verdict.ACCEPTED if final_score >= max_marks else CodeSubmission.Verdict.WRONG_ANSWER)
+            )
         elif raw_status == CodeSubmission.ReviewStatus.MANUALLY_REJECTED:
             if raw_score is not None and str(raw_score).strip() != "":
                 try:
@@ -3097,6 +3134,9 @@ class AdminCodeSubmissionReviewView(APIView):
                 },
             )
 
+        from .services import get_attempt_coding_evaluation_summary
+        eval_summary = get_attempt_coding_evaluation_summary(updated_attempt)
+
         return Response(
             {
                 "message": "Coding submission evaluation recorded.",
@@ -3115,9 +3155,8 @@ class AdminCodeSubmissionReviewView(APIView):
                     "coding_score": updated_attempt.coding_score,
                     "total_score": updated_attempt.total_score,
                     "percentage": updated_attempt.percentage,
-                    "is_manual_evaluation_pending": (
-                        updated_attempt.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION
-                    ),
+                    "is_manual_evaluation_pending": eval_summary["is_manual_evaluation_pending"],
+                    "coding_eval_status": eval_summary["coding_eval_status"],
                 },
             },
             status=status.HTTP_200_OK,
@@ -4029,6 +4068,7 @@ class AdminQuestionPoolListCreateView(APIView):
 
     def get(self, request):
         qs = QuestionPool.objects.all().prefetch_related(
+            "items__question__section",
             "items__question__programming_details",
             "assessment_sources",
         )
@@ -4101,7 +4141,11 @@ class AdminQuestionPoolDetailView(APIView):
 
     def get(self, request, pk):
         pool = get_object_or_404(
-            QuestionPool.objects.prefetch_related("items__question__programming_details", "assessment_sources"),
+            QuestionPool.objects.prefetch_related(
+                "items__question__section",
+                "items__question__programming_details",
+                "assessment_sources",
+            ),
             pk=pk,
         )
         return Response(AdminQuestionPoolDetailSerializer(pool).data)
@@ -4516,6 +4560,7 @@ class AdminAssessmentPoolSourcesView(APIView):
         section_id = request.data.get("section_id")
         question_count = int(request.data.get("question_count", 0))
         randomize = bool(request.data.get("randomize", True))
+        custom_mappings = request.data.get("mappings")
 
         if not pool_id:
             return Response({"pool_id": ["Pool ID is required."]}, status=status.HTTP_400_BAD_REQUEST)
@@ -4530,17 +4575,30 @@ class AdminAssessmentPoolSourcesView(APIView):
                 section=section,
                 defaults={"question_count": question_count, "randomize": randomize},
             )
-            inheritance = inherit_sections_from_pool_source(assessment, source)
+            inheritance = inherit_sections_from_pool_source(
+                assessment,
+                source,
+                custom_mappings=custom_mappings if isinstance(custom_mappings, list) else None,
+            )
 
+        from .section_inheritance_service import get_assessment_pool_mappings_workspace
+        workspace = get_assessment_pool_mappings_workspace(assessment)
         resp_data = dict(AdminAssessmentPoolSourceSerializer(source).data)
         allocations = assessment.section_allocations.select_related("section").order_by("order", "id")
         resp_data["inherited_sections"] = inheritance["inherited_sections"]
         resp_data["inheritance_summary"] = inheritance
         resp_data["assessment_sections"] = AdminAssessmentSectionAllocationSerializer(allocations, many=True).data
+        resp_data["mappings"] = workspace["mappings"]
+        resp_data["reconciliation"] = workspace["reconciliation"]
         return Response(resp_data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
     def delete(self, request, pk):
         assessment = get_object_or_404(Assessment, pk=pk)
+        if assessment.attempts.filter(started_at__isnull=False, is_simulation=False).exists():
+            return Response(
+                {"detail": "Question pool configuration cannot be modified because candidate attempts have already started for this assessment."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if assessment.status in [Assessment.Status.CLOSED, Assessment.Status.ARCHIVED]:
             return Response(
                 {"detail": f"Question configuration cannot be modified because this assessment is {assessment.status.lower()}."},
@@ -4553,6 +4611,173 @@ class AdminAssessmentPoolSourcesView(APIView):
         source = get_object_or_404(AssessmentPoolSource, pk=source_id, assessment=assessment)
         source.delete()
         return Response({"message": "Pool source removed from assessment.", "deleted": True})
+
+
+class AdminAssessmentPoolMappingsView(APIView):
+    """
+    Phase 6/7: Inspect, map, and reconcile canonical QuestionPool source section groups
+    to target AssessmentSections independently per assessment.
+    """
+    permission_classes = [IsCSLAdminUser]
+
+    def get(self, request, pk):
+        assessment = get_object_or_404(Assessment, pk=pk)
+        from .section_inheritance_service import get_assessment_pool_mappings_workspace
+        return Response(get_assessment_pool_mappings_workspace(assessment))
+
+    def put(self, request, pk):
+        return self._update_mappings(request, pk)
+
+    def post(self, request, pk):
+        return self._update_mappings(request, pk)
+
+    def _update_mappings(self, request, pk):
+        from .models import AssessmentPoolSectionMapping
+        from .section_inheritance_service import (
+            get_assessment_pool_mappings_workspace,
+            reconcile_assessment_pool_mappings,
+        )
+
+        assessment = get_object_or_404(Assessment, pk=pk)
+        if assessment.attempts.filter(started_at__isnull=False, is_simulation=False).exists():
+            return Response(
+                {"detail": "Pool section mappings cannot be modified because candidate attempts have already started for this assessment."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if assessment.status in [Assessment.Status.CLOSED, Assessment.Status.ARCHIVED]:
+            return Response(
+                {"detail": f"Pool section mappings cannot be modified because this assessment is {assessment.status.lower()}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        action_mode = str(request.data.get("action") or "").strip().lower()
+        confirm_destructive = bool(request.data.get("confirm_destructive", False))
+
+        if action_mode == "reconcile":
+            recon = reconcile_assessment_pool_mappings(assessment, confirm_destructive=confirm_destructive)
+            if recon["requires_confirmation"] and not confirm_destructive:
+                return Response(
+                    {
+                        "detail": "Pool changes affect mapped sections. Confirm reconciliation to update mappings without removing configured section allocations.",
+                        "reconciliation": recon,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            workspace = get_assessment_pool_mappings_workspace(assessment)
+            workspace["reconciliation_applied"] = True
+            return Response(workspace)
+
+        mappings_payload = request.data.get("mappings")
+        allocations_payload = request.data.get("allocations")
+
+        if mappings_payload is not None and not isinstance(mappings_payload, list):
+            return Response({"detail": "mappings must be a list."}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            if mappings_payload is not None:
+                target_sections_needed = set()
+                for item in mappings_payload:
+                    if not isinstance(item, dict):
+                        continue
+                    target_id = int(item.get("target_section_id") or 0)
+                    if not target_id:
+                        return Response({"detail": "Every mapping must specify target_section_id."}, status=status.HTTP_400_BAD_REQUEST)
+                    target_sec = get_object_or_404(AssessmentSection, pk=target_id)
+                    is_enabled = bool(item.get("is_enabled", True))
+                    raw_quota = item.get("question_quota")
+                    quota_val = int(raw_quota) if raw_quota not in (None, "", 0, "0") else None
+
+                    mapping_obj = None
+                    if item.get("id"):
+                        mapping_obj = AssessmentPoolSectionMapping.objects.filter(
+                            id=int(item["id"]), assessment=assessment
+                        ).first()
+                    if not mapping_obj and item.get("pool_source_id") and item.get("source_section_id"):
+                        ps = get_object_or_404(AssessmentPoolSource, pk=int(item["pool_source_id"]), assessment=assessment)
+                        src_sec = get_object_or_404(AssessmentSection, pk=int(item["source_section_id"]))
+                        mapping_obj, _ = AssessmentPoolSectionMapping.objects.get_or_create(
+                            pool_source=ps,
+                            source_section=src_sec,
+                            defaults={
+                                "assessment": assessment,
+                                "target_section": target_sec,
+                                "is_enabled": is_enabled,
+                                "question_quota": quota_val,
+                            },
+                        )
+
+                    if mapping_obj:
+                        mapping_obj.target_section = target_sec
+                        mapping_obj.is_enabled = is_enabled
+                        mapping_obj.question_quota = quota_val
+                        mapping_obj.save(update_fields=["target_section", "is_enabled", "question_quota", "updated_at"])
+
+                    if is_enabled:
+                        target_sections_needed.add(target_sec.id)
+
+                # Ensure every enabled target_section has an AssessmentSectionAllocation row (never silently delete existing allocations)
+                existing_allocs = {
+                    a.section_id: a for a in assessment.section_allocations.all()
+                }
+                max_order = max((a.order for a in existing_allocs.values()), default=0)
+                for sec_id in target_sections_needed:
+                    if sec_id not in existing_allocs:
+                        max_order += 1
+                        alloc = AssessmentSectionAllocation.objects.create(
+                            assessment=assessment,
+                            section_id=sec_id,
+                            question_count=1,
+                            marks_per_question=1,
+                            order=max_order,
+                        )
+                        existing_allocs[sec_id] = alloc
+
+            if isinstance(allocations_payload, list):
+                for a_item in allocations_payload:
+                    if not isinstance(a_item, dict) or not a_item.get("section_id"):
+                        continue
+                    sec_id = int(a_item["section_id"])
+                    q_count = max(1, int(a_item.get("question_count", 1)))
+                    marks_q = max(1, int(a_item.get("marks_per_question", 1)))
+                    order_v = int(a_item.get("order", 0))
+                    alloc = AssessmentSectionAllocation.objects.filter(
+                        assessment=assessment, section_id=sec_id
+                    ).first()
+                    if alloc:
+                        alloc.question_count = q_count
+                        alloc.marks_per_question = marks_q
+                        if order_v > 0:
+                            alloc.order = order_v
+                        alloc.save()
+                    else:
+                        AssessmentSectionAllocation.objects.create(
+                            assessment=assessment,
+                            section_id=sec_id,
+                            question_count=q_count,
+                            marks_per_question=marks_q,
+                            order=order_v or (assessment.section_allocations.count() + 1),
+                        )
+
+            # Recompute total_marks cleanly from section allocations
+            all_allocs = list(assessment.section_allocations.all())
+            recalc_total = sum(a.question_count * a.marks_per_question for a in all_allocs)
+            if recalc_total > 0:
+                assessment.total_marks = recalc_total
+                assessment.save(update_fields=["total_marks", "updated_at"])
+
+            log_assessment_audit(
+                action=AssessmentAuditLog.Action.QUESTION_POOL_UPDATED,
+                entity_type="ASSESSMENT",
+                entity_id=str(assessment.id),
+                user=request.user,
+                details={
+                    "action": "POOL_SECTION_MAPPINGS_UPDATED",
+                    "mappings_count": len(mappings_payload or []),
+                    "total_marks": assessment.total_marks,
+                },
+            )
+
+        return Response(get_assessment_pool_mappings_workspace(assessment))
 
 
 class AdminAccessGrantListView(APIView):

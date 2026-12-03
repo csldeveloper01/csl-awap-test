@@ -1084,6 +1084,35 @@ export function AdminQuestionPoolsView({
                     </div>
                   </div>
 
+                  {Array.isArray(pool.section_breakdown) && pool.section_breakdown.length > 0 && (
+                    <div
+                      data-testid="pool-section-breakdown-pills"
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: '5px',
+                        marginTop: '10px',
+                      }}
+                    >
+                      {pool.section_breakdown.map((sb) => (
+                        <span
+                          key={sb.section_id}
+                          style={{
+                            fontSize: '10.5px',
+                            fontWeight: 700,
+                            padding: '2px 7px',
+                            borderRadius: '6px',
+                            backgroundColor: tokens.cslBlueSoftBg,
+                            color: tokens.cslBlueSoftText,
+                            border: `1px solid ${tokens.cslBlueSoftBorder}`,
+                          }}
+                        >
+                          {sb.section_name}: {sb.question_count}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                   {!healthOk && (
                     <div
                       style={{
@@ -1210,6 +1239,25 @@ export function AdminQuestionPoolsView({
                   <td style={{ padding: '12px 16px' }}>
                     <div style={{ fontWeight: 700, color: tokens.textPrimary }}>{pool.name}</div>
                     <div style={{ fontFamily: tokens.monoFamily, fontSize: '11px', color: tokens.textSecondary }}>{pool.code}</div>
+                    {Array.isArray(pool.section_breakdown) && pool.section_breakdown.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
+                        {pool.section_breakdown.map((sb) => (
+                          <span
+                            key={sb.section_id}
+                            style={{
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              padding: '1px 6px',
+                              borderRadius: '4px',
+                              backgroundColor: tokens.cslBlueSoftBg,
+                              color: tokens.cslBlueSoftText,
+                            }}
+                          >
+                            {sb.section_name}: {sb.question_count}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </td>
                   <td style={{ padding: '12px 16px' }}>{renderPoolTypeBadge(pool)}</td>
                   <td style={{ padding: '12px 16px', fontWeight: 700 }}>{pool.questions_count}</td>
@@ -1919,6 +1967,66 @@ export function AdminQuestionPoolsView({
                 </div>
               ) : (
                 <>
+                  {/* Pool Section Distribution Bar (Preserves canonical sections inside pool) */}
+                  {Array.isArray(managingPool.section_breakdown) && managingPool.section_breakdown.length > 0 && (
+                    <div
+                      data-testid="manage-pool-section-breakdown"
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                        alignItems: 'center',
+                        padding: '10px 12px',
+                        marginBottom: '12px',
+                        borderRadius: '10px',
+                        backgroundColor: tokens.surfaceElevated,
+                        border: `1px solid ${tokens.border}`,
+                      }}
+                    >
+                      <span style={{ fontSize: '11.5px', fontWeight: 700, color: tokens.textSecondary }}>
+                        Canonical Pool Sections:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setDrawerSectionFilter('')}
+                        style={{
+                          padding: '3px 9px',
+                          borderRadius: '9999px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: `1px solid ${drawerSectionFilter === '' ? tokens.cslBlue : tokens.borderStrong}`,
+                          backgroundColor: drawerSectionFilter === '' ? tokens.cslBlue : tokens.surfaceCard,
+                          color: drawerSectionFilter === '' ? '#FFFFFF' : tokens.textSecondary,
+                        }}
+                      >
+                        All ({managingPool.questions_count})
+                      </button>
+                      {managingPool.section_breakdown.map((sb) => {
+                        const active = drawerSectionFilter.toUpperCase() === sb.section_code.toUpperCase();
+                        return (
+                          <button
+                            key={sb.section_id}
+                            type="button"
+                            onClick={() => setDrawerSectionFilter(active ? '' : sb.section_code)}
+                            style={{
+                              padding: '3px 9px',
+                              borderRadius: '9999px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              border: `1px solid ${active ? tokens.cslBlue : tokens.cslBlueSoftBorder}`,
+                              backgroundColor: active ? tokens.cslBlue : tokens.cslBlueSoftBg,
+                              color: active ? '#FFFFFF' : tokens.cslBlueSoftText,
+                            }}
+                          >
+                            {sb.section_name} ({sb.question_count})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Drawer Filter Controls */}
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap' }}>
                     <input
@@ -1934,12 +2042,24 @@ export function AdminQuestionPoolsView({
                       style={{ ...inputStyle, fontSize: '12.5px' }}
                     >
                       <option value="">All Sections</option>
-                      {sections.map((s) => (
-                        <option key={s.id} value={s.code}>
-                          {s.name || s.code}
+                      {Array.from(
+                        new Map(
+                          [
+                            ...(managingPool.section_breakdown || []).map((sb) => ({
+                              code: sb.section_code,
+                              label: `${sb.section_name} (${sb.question_count})`,
+                            })),
+                            ...sections.map((s) => ({
+                              code: s.code,
+                              label: `${s.name || s.code}`,
+                            })),
+                          ].map((entry) => [entry.code.toUpperCase(), entry])
+                        ).values()
+                      ).map((opt) => (
+                        <option key={opt.code} value={opt.code}>
+                          {opt.label}
                         </option>
                       ))}
-                      <option value="CODING">Coding</option>
                     </select>
                     <select
                       value={drawerDifficultyFilter}

@@ -378,11 +378,20 @@ export interface AdminLiveAttempt {
   is_flagged: boolean;
   flag_reason?: string;
   total_score: number;
+  delivery_mode?: 'MCQ' | 'CODING' | 'PDF_CODING';
+  is_manual_evaluation_pending?: boolean;
+  coding_eval_status?: 'NONE' | 'IN_PROGRESS' | 'AUTO_EVALUATED' | 'EVALUATION_FAILED' | 'MANUAL_REVIEW_REQUIRED' | 'FINALIZED';
+  coding_submissions_count?: number;
+  auto_evaluated_count?: number;
+  manual_pending_count?: number;
+  failed_eval_count?: number;
 }
 
 export interface AdminQuestionReviewSnapshot {
   id: number;
+  question_id?: number | null;
   question_order: number;
+  question_type?: 'MCQ' | 'CODING' | string;
   section_type: string;
   category?: string;
   prompt: string;
@@ -393,7 +402,33 @@ export interface AdminQuestionReviewSnapshot {
   correct_option_key: string | null;
   selected_option: string;
   is_correct: boolean | null;
+  max_marks?: number;
   marks_awarded?: number;
+  programming_data?: {
+    allowed_languages?: string[];
+    comparison_mode?: string;
+    time_limit_seconds?: number;
+    total_sample_cases?: number;
+    total_test_cases?: number | null;
+  } | null;
+  coding_evaluation?: {
+    has_submission: boolean;
+    submission_id?: string;
+    submission_sequence?: number;
+    language?: string;
+    source_code?: string;
+    verdict?: string;
+    review_status?: string;
+    evaluation_state?: 'NOT_SUBMITTED' | 'IN_PROGRESS' | 'AUTO_EVALUATED' | 'EVALUATION_FAILED' | 'MANUAL_REVIEW_REQUIRED' | 'FINALIZED' | string;
+    score_awarded?: number;
+    max_marks?: number;
+    total_test_cases?: number;
+    passed_test_cases?: number;
+    execution_time_ms?: number;
+    compile_output?: string;
+    review_notes?: string;
+    created_at?: string | null;
+  } | null;
   explanation: string;
   answered_at: string | null;
 }
@@ -438,6 +473,18 @@ export interface AdminAttemptReview {
   answered_count: number;
   delivery_mode?: 'MCQ' | 'CODING' | 'PDF_CODING';
   is_manual_evaluation_pending?: boolean;
+  coding_eval_status?: 'NONE' | 'IN_PROGRESS' | 'AUTO_EVALUATED' | 'EVALUATION_FAILED' | 'MANUAL_REVIEW_REQUIRED' | 'FINALIZED';
+  section_scores?: Record<string, {
+    section_code: string;
+    score: number;
+    max_marks: number;
+    correct: number;
+    total_questions: number;
+    percentage: number;
+    marks_per_question?: number;
+    manual_evaluation_pending?: boolean;
+    evaluation_failed?: boolean;
+  }>;
   pdf_filename?: string;
   pdf_file_size?: number;
   questions: AdminQuestionReviewSnapshot[];
@@ -516,6 +563,18 @@ export interface AdminResult {
   year_of_study: string;
   delivery_mode?: 'MCQ' | 'CODING' | 'PDF_CODING';
   is_manual_evaluation_pending?: boolean;
+  coding_eval_status?: 'NONE' | 'IN_PROGRESS' | 'AUTO_EVALUATED' | 'EVALUATION_FAILED' | 'MANUAL_REVIEW_REQUIRED' | 'FINALIZED';
+  section_scores?: Record<string, {
+    section_code: string;
+    score: number;
+    max_marks: number;
+    correct: number;
+    total_questions: number;
+    percentage: number;
+    marks_per_question?: number;
+    manual_evaluation_pending?: boolean;
+    evaluation_failed?: boolean;
+  }>;
   pdf_filename?: string;
   state: string;
   aptitude_score: number;
@@ -1195,6 +1254,15 @@ export async function bulkDeleteAdminSections(ids: number[]): Promise<{
 // ─── INDEPENDENT QUESTION POOLS MODULE ─────────────────────────────────────
 export type PoolQuestionType = 'MCQ' | 'CODING';
 
+export interface AdminQuestionPoolSectionBreakdown {
+  section_id: number;
+  section_name: string;
+  section_code: string;
+  question_count: number;
+  mcq_count: number;
+  coding_count: number;
+}
+
 export interface AdminQuestionPool {
   id: string;
   name: string;
@@ -1210,6 +1278,7 @@ export interface AdminQuestionPool {
   coding_count?: number;
   is_mixed?: boolean;
   pool_health?: 'VALID' | 'EMPTY_UNCLASSIFIED' | 'UNCLASSIFIED' | 'MIXED_TYPES' | 'TYPE_MISMATCH';
+  section_breakdown?: AdminQuestionPoolSectionBreakdown[];
   created_at: string;
   updated_at: string;
   items?: {
@@ -1218,6 +1287,8 @@ export interface AdminQuestionPool {
     order: number;
     question_prompt: string;
     question_section: string;
+    question_section_id?: number | null;
+    question_section_name?: string;
     question_difficulty: string;
     question_marks: number;
     question_category?: string;
@@ -1235,6 +1306,76 @@ export interface AdminQuestionPool {
     section_name: string;
     question_count: number;
   }[];
+}
+
+export interface AdminAssessmentPoolSectionMapping {
+  id?: number;
+  pool_source_id: number;
+  pool_id: string;
+  pool_name: string;
+  pool_code: string;
+  pool_question_type?: PoolQuestionType | null;
+  source_section_id: number;
+  source_section_name: string;
+  source_section_code: string;
+  target_section_id: number;
+  target_section_name: string;
+  target_section_code: string;
+  available_count: number;
+  mcq_count?: number;
+  coding_count?: number;
+  is_enabled: boolean;
+  question_quota?: number | null;
+}
+
+export interface AdminAssessmentPoolMappingsWorkspace {
+  assessment_id: string;
+  assessment_status: string;
+  is_locked_by_attempts: boolean;
+  pool_sources: Array<{
+    id: number;
+    pool_id: string;
+    pool_name: string;
+    pool_code: string;
+    pool_question_type?: PoolQuestionType | null;
+    section_id?: number | null;
+    section_name?: string;
+    question_count: number;
+    randomize: boolean;
+    section_breakdown: Array<{
+      section_id: number;
+      section_name: string;
+      section_code: string;
+      available_questions_count: number;
+      mcq_count: number;
+      coding_count: number;
+    }>;
+  }>;
+  mappings: AdminAssessmentPoolSectionMapping[];
+  sections: AdminSectionAllocation[];
+  reconciliation: {
+    added_groups: Array<{
+      pool_source_id: number;
+      pool_id: string;
+      pool_name: string;
+      source_section_id: number;
+      source_section_name: string;
+      source_section_code: string;
+      available_count: number;
+    }>;
+    removed_groups: Array<{
+      mapping_id: number;
+      pool_source_id: number;
+      pool_name: string;
+      source_section_id: number;
+      source_section_name: string;
+      source_section_code: string;
+      target_section_id: number;
+      target_section_name: string;
+    }>;
+    warnings: string[];
+    requires_confirmation: boolean;
+  };
 }
 
 export interface AdminAssessmentPoolSource {
@@ -1347,9 +1488,56 @@ export async function linkAdminAssessmentPoolSource(
     section_id?: number;
     question_count?: number;
     randomize?: boolean;
+    mappings?: Array<{
+      source_section_id: number;
+      target_section_id: number;
+      is_enabled?: boolean;
+      question_quota?: number | null;
+    }>;
   }
-): Promise<AdminAssessmentPoolSource> {
-  const res = await adminApi.post<AdminAssessmentPoolSource>(`/assessments/${assessmentId}/pool-sources/`, data);
+): Promise<AdminAssessmentPoolSource & { mappings?: AdminAssessmentPoolSectionMapping[] }> {
+  const res = await adminApi.post(`/assessments/${assessmentId}/pool-sources/`, data);
+  return res.data;
+}
+
+export async function getAdminAssessmentPoolMappings(
+  assessmentId: string
+): Promise<AdminAssessmentPoolMappingsWorkspace> {
+  const res = await adminApi.get<AdminAssessmentPoolMappingsWorkspace>(`/assessments/${assessmentId}/pool-mappings/`);
+  return res.data;
+}
+
+export async function saveAdminAssessmentPoolMappings(
+  assessmentId: string,
+  payload: {
+    mappings: Array<{
+      id?: number;
+      pool_source_id: number;
+      source_section_id: number;
+      target_section_id: number;
+      is_enabled: boolean;
+      question_quota?: number | null;
+    }>;
+    allocations?: Array<{
+      section_id: number;
+      question_count: number;
+      marks_per_question: number;
+      order?: number;
+    }>;
+  }
+): Promise<AdminAssessmentPoolMappingsWorkspace> {
+  const res = await adminApi.put<AdminAssessmentPoolMappingsWorkspace>(`/assessments/${assessmentId}/pool-mappings/`, payload);
+  return res.data;
+}
+
+export async function reconcileAdminAssessmentPoolMappings(
+  assessmentId: string,
+  confirmDestructive = false
+): Promise<AdminAssessmentPoolMappingsWorkspace> {
+  const res = await adminApi.post<AdminAssessmentPoolMappingsWorkspace>(`/assessments/${assessmentId}/pool-mappings/`, {
+    action: 'reconcile',
+    confirm_destructive: confirmDestructive,
+  });
   return res.data;
 }
 
@@ -1369,6 +1557,7 @@ export async function getAdminLiveAttempts(params?: {
   search?: string;
   assessment_id?: string;
   college_id?: string | number;
+  coding_eval_status?: string;
 }): Promise<AdminLiveAttempt[]> {
   const res = await adminApi.get<AdminLiveAttempt[]>('/attempts/live/', { params });
   return res.data;
@@ -1382,7 +1571,15 @@ export async function getAdminAttemptReview(attemptId: string): Promise<AdminAtt
 export async function reviewAdminCodeSubmission(
   submissionId: string,
   payload: {
-    review_status: 'PENDING_REVIEW' | 'UNDER_REVIEW' | 'MANUALLY_ACCEPTED' | 'MANUALLY_REJECTED' | 'MANUALLY_SCORED';
+    review_status:
+      | 'PENDING_REVIEW'
+      | 'UNDER_REVIEW'
+      | 'EVALUATION_IN_PROGRESS'
+      | 'AUTO_BROWSER_EVALUATED'
+      | 'EVALUATION_FAILED'
+      | 'MANUALLY_ACCEPTED'
+      | 'MANUALLY_REJECTED'
+      | 'MANUALLY_SCORED';
     score_awarded?: number;
     review_notes?: string;
   }
@@ -1396,6 +1593,7 @@ export async function reviewAdminCodeSubmission(
     total_score: number;
     percentage: number;
     is_manual_evaluation_pending: boolean;
+    coding_eval_status?: string;
   };
 }> {
   const res = await adminApi.post(`/code-submissions/${submissionId}/review/`, payload);

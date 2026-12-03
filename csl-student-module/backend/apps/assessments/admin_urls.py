@@ -70,6 +70,7 @@ from .admin_views import (
     AdminQuestionPoolImportPreviewView,
     AdminQuestionPoolImportCSVView,
     AdminAssessmentPoolSourcesView,
+    AdminAssessmentPoolMappingsView,
     AdminAccessGrantListView,
     AdminRecoveryEventsListView,
     AdminDriveListCreateView,
@@ -203,6 +204,7 @@ urlpatterns = [
     path("question-pools/<uuid:pk>/import-preview/", AdminQuestionPoolImportPreviewView.as_view(), name="admin-question-pool-import-preview"),
     path("question-pools/<uuid:pk>/import-csv/", AdminQuestionPoolImportCSVView.as_view(), name="admin-question-pool-import-csv"),
     path("assessments/<uuid:pk>/pool-sources/", AdminAssessmentPoolSourcesView.as_view(), name="admin-assessment-pool-sources"),
+    path("assessments/<uuid:pk>/pool-mappings/", AdminAssessmentPoolMappingsView.as_view(), name="admin-assessment-pool-mappings"),
 
     # Access Grants & Structured Recovery Auditing
     path("access-grants/", AdminAccessGrantListView.as_view(), name="admin-access-grants"),

@@ -265,19 +265,48 @@ def validate_question_bank_sufficiency(aptitude_count: int = None, coding_count:
     if allocations:
         if sum(alloc.question_count for alloc in allocations) <= 0:
             raise ValidationError({"bank_error": "Assessment has no configured sections or questions."})
+        from .section_inheritance_service import (
+            get_section_question_count_for_assessment,
+            inspect_pool_sections,
+        )
+        from .models import AssessmentPoolSectionMapping
+
         for alloc in allocations:
             sec = alloc.section
             needed = alloc.question_count
             if needed <= 0:
                 continue
-            sec_q_filter = (
-                models.Q(section=sec)
-                | models.Q(section_type__iexact=sec.code)
-                | models.Q(section_type__iexact=sec.name)
-                | models.Q(section__code__iexact=sec.code)
-                | models.Q(section__name__iexact=sec.name)
-            )
-            available = available_qs.filter(sec_q_filter).distinct().count()
+            if assessment and assessment.pk:
+                available = get_section_question_count_for_assessment(assessment, sec)
+                # Also validate any explicit per-group question_quota constraints
+                group_mappings = list(
+                    AssessmentPoolSectionMapping.objects.filter(
+                        assessment=assessment,
+                        target_section=sec,
+                        is_enabled=True,
+                        question_quota__gt=0,
+                    ).select_related("pool_source__pool", "source_section")
+                )
+                for gm in group_mappings:
+                    grp_stats = inspect_pool_sections(gm.pool_source.pool)
+                    grp_avail = next(
+                        (s["available_questions_count"] for s in grp_stats if s["section_id"] == gm.source_section_id),
+                        0,
+                    )
+                    if grp_avail < int(gm.question_quota or 0):
+                        errors.append(
+                            f"Insufficient '{gm.source_section.name}' questions in pool '{gm.pool_source.pool.name}' "
+                            f"mapped to '{sec.name}': found {grp_avail}, requires {gm.question_quota}."
+                        )
+            else:
+                sec_q_filter = (
+                    models.Q(section=sec)
+                    | models.Q(section_type__iexact=sec.code)
+                    | models.Q(section_type__iexact=sec.name)
+                    | models.Q(section__code__iexact=sec.code)
+                    | models.Q(section__name__iexact=sec.name)
+                )
+                available = available_qs.filter(sec_q_filter).distinct().count()
 
             if available < needed:
                 shortage = needed - available
@@ -322,82 +351,8 @@ def validate_question_bank_sufficiency(aptitude_count: int = None, coding_count:
     return True
 
 
-def select_balanced_questions(
-    section_type,
-    required_count: int,
-    assessment: Assessment = None,
-    section_obj=None,
-    exclude_question_ids: set = None,
-    has_pool_questions: bool = None,
-):
-    """
-    Selects exactly required_count questions distributed evenly across available difficulty levels.
-    - Scopes strictly to assessment pool (direct questions + linked QuestionPools).
-    - Fully supports dynamic AssessmentSection instances or section codes.
-    - Excludes previously selected question IDs to guarantee global uniqueness.
-    - Uses round-robin stratified sampling across available difficulty groups.
-    - The presence of additional questions in the pool never causes failure.
-    """
-    if required_count <= 0:
-        return []
-
-    # Resolve section object or code
-    sec = section_obj
-    sec_code = None
-    sec_name = None
-
-    if sec is not None:
-        sec_code = getattr(sec, "code", str(sec))
-        sec_name = getattr(sec, "name", sec_code)
-    elif hasattr(section_type, "code"):
-        sec = section_type
-        sec_code = sec.code
-        sec_name = getattr(sec, "name", sec_code)
-    else:
-        sec_code = str(section_type)
-        sec_name = sec_code
-
-    if sec is not None:
-        q_filter = (
-            models.Q(section=sec)
-            | models.Q(section_type__iexact=sec_code)
-            | models.Q(section_type__iexact=sec_name)
-            | models.Q(section__code__iexact=sec_code)
-            | models.Q(section__name__iexact=sec_name)
-        )
-    else:
-        q_filter = (
-            models.Q(section_type__iexact=sec_code)
-            | models.Q(section_type__iexact=sec_name)
-            | models.Q(section__code__iexact=sec_code)
-            | models.Q(section__name__iexact=sec_code)
-            | models.Q(section__name__iexact=sec_name)
-        )
-
-    if assessment and assessment.pk:
-        base_qs = get_assessment_available_questions_qs(assessment).select_related("programming_details").prefetch_related("programming_details__test_cases")
-    else:
-        base_qs = QuestionBank.objects.filter(is_active=True, is_global=True).select_related("programming_details").prefetch_related("programming_details__test_cases")
-
-    query = base_qs.filter(q_filter, is_active=True)
-    if exclude_question_ids:
-        query = query.exclude(id__in=exclude_question_ids)
-
-    # Distinct query and unique dictionary map
-    raw_qs = list(query.distinct())
-    unique_map = {q.id: q for q in raw_qs}
-    qs = list(unique_map.values())
-
-    if len(qs) < required_count:
-        scope = f"in pool for '{assessment.title}'" if assessment else "in bank"
-        shortage = required_count - len(qs)
-        if sec_code in ["APTITUDE", "CODING"]:
-            err_msg = f"Insufficient {sec_code.lower()} questions in {scope}: found {len(qs)}, requires {required_count} (shortage of {shortage})."
-        else:
-            err_msg = f"Insufficient '{sec_name}' ({sec_code}) questions {scope}: found {len(qs)}, requires {required_count} (shortage of {shortage})."
-        raise ValidationError({"bank_error": err_msg})
-
-    # Stratified sampling across difficulty buckets
+def _stratified_sample_questions(qs, required_count: int):
+    """Stratified difficulty-balanced random selection without duplicate questions."""
     buckets = defaultdict(list)
     for q in qs:
         buckets[q.difficulty].append(q)
@@ -428,6 +383,93 @@ def select_balanced_questions(
 
     random.shuffle(selected)
     return selected[:required_count]
+
+
+def select_balanced_questions(
+    section_type,
+    required_count: int,
+    assessment: Assessment = None,
+    section_obj=None,
+    exclude_question_ids: set = None,
+    has_pool_questions: bool = None,
+):
+    """
+    Selects exactly required_count questions distributed evenly across available difficulty levels.
+    - Scopes strictly to assessment pool (direct questions + linked QuestionPools + per-assessment mappings).
+    - Fully supports dynamic AssessmentSection instances or section codes.
+    - Excludes previously selected question IDs to guarantee global uniqueness.
+    - Uses round-robin stratified sampling across available difficulty groups.
+    - The presence of additional questions in the pool never causes failure.
+    """
+    if required_count <= 0:
+        return []
+
+    # Resolve section object or code
+    sec = section_obj
+    sec_code = None
+    sec_name = None
+
+    if sec is not None:
+        sec_code = getattr(sec, "code", str(sec))
+        sec_name = getattr(sec, "name", sec_code)
+    elif hasattr(section_type, "code"):
+        sec = section_type
+        sec_code = sec.code
+        sec_name = getattr(sec, "name", sec_code)
+    else:
+        sec_code = str(section_type)
+        sec_name = sec_code
+
+    if assessment and assessment.pk and sec is not None:
+        from .section_inheritance_service import get_mapped_questions_qs_for_section
+        query = (
+            get_mapped_questions_qs_for_section(assessment, sec)
+            .select_related("programming_details", "section")
+            .prefetch_related("programming_details__test_cases")
+        )
+    else:
+        if sec is not None:
+            q_filter = (
+                models.Q(section=sec)
+                | models.Q(section_type__iexact=sec_code)
+                | models.Q(section_type__iexact=sec_name)
+                | models.Q(section__code__iexact=sec_code)
+                | models.Q(section__name__iexact=sec_name)
+            )
+        else:
+            q_filter = (
+                models.Q(section_type__iexact=sec_code)
+                | models.Q(section_type__iexact=sec_name)
+                | models.Q(section__code__iexact=sec_code)
+                | models.Q(section__name__iexact=sec_code)
+                | models.Q(section__name__iexact=sec_name)
+            )
+
+        if assessment and assessment.pk:
+            base_qs = get_assessment_available_questions_qs(assessment).select_related("programming_details").prefetch_related("programming_details__test_cases")
+        else:
+            base_qs = QuestionBank.objects.filter(is_active=True, is_global=True).select_related("programming_details").prefetch_related("programming_details__test_cases")
+
+        query = base_qs.filter(q_filter, is_active=True)
+
+    if exclude_question_ids:
+        query = query.exclude(id__in=exclude_question_ids)
+
+    # Distinct query and unique dictionary map
+    raw_qs = list(query.distinct())
+    unique_map = {q.id: q for q in raw_qs}
+    qs = list(unique_map.values())
+
+    if len(qs) < required_count:
+        scope = f"in pool for '{assessment.title}'" if assessment else "in bank"
+        shortage = required_count - len(qs)
+        if sec_code in ["APTITUDE", "CODING"]:
+            err_msg = f"Insufficient {sec_code.lower()} questions in {scope}: found {len(qs)}, requires {required_count} (shortage of {shortage})."
+        else:
+            err_msg = f"Insufficient '{sec_name}' ({sec_code}) questions {scope}: found {len(qs)}, requires {required_count} (shortage of {shortage})."
+        raise ValidationError({"bank_error": err_msg})
+
+    return _stratified_sample_questions(qs, required_count)
 
 
 # ==============================================================================
@@ -1015,15 +1057,14 @@ def start_assessment_for_candidate(candidate: Candidate, assessment: Assessment 
         total_required = sum(alloc.question_count for alloc in allocations)
         if total_required <= 0:
             raise ValidationError({"detail": "Assessment has no configured sections or questions."})
+        from .section_inheritance_service import select_mapped_questions_for_section
+
         order_counter = 1
         for alloc in allocations:
-            sec_questions = select_balanced_questions(
-                alloc.section.code,
-                alloc.question_count,
+            sec_questions = select_mapped_questions_for_section(
                 assessment=assessment,
-                section_obj=alloc.section,
+                alloc=alloc,
                 exclude_question_ids=selected_question_ids,
-                has_pool_questions=has_pool_questions,
             )
             for q in sec_questions:
                 all_selected.append((q, order_counter, alloc.section.code))
@@ -1368,13 +1409,27 @@ def finalize_assessment_attempt(attempt_or_id, final_state=AssessmentAttempt.Sta
     snapshots = list(locked_attempt.question_snapshots.all())
 
     aptitude_score = 0
-    coding_score = 0
-    total_score = 0
+    mcq_total_score = 0
+    legacy_coding_mcq_score = 0
+    interactive_coding_float = 0.0
 
     section_scores = {}
 
-    has_coding_context = False
-    for s in snapshots:
+    has_coding_context = bool(
+        locked_attempt.assessment_id
+        and locked_attempt.assessment.delivery_mode != Assessment.DeliveryMode.MCQ
+    )
+    coding_snapshot_indices = []
+    evaluated_coding_statuses = (
+        "AUTO_BROWSER_EVALUATED",
+        "MANUALLY_ACCEPTED",
+        "MANUALLY_REJECTED",
+        "MANUALLY_SCORED",
+    )
+    manual_pending_statuses = ("PENDING_REVIEW", "UNDER_REVIEW")
+    pending_review_exists = False
+
+    for idx, s in enumerate(snapshots):
         sec_key = (s.section_type or "GENERAL").strip().upper()
         if sec_key not in section_scores:
             q_marks = marks_map.get(sec_key, 1)
@@ -1395,70 +1450,93 @@ def finalize_assessment_attempt(attempt_or_id, final_state=AssessmentAttempt.Sta
         if is_interactive_coding or sec_key == "CODING":
             has_coding_context = True
 
-        if not is_interactive_coding and s.selected_option and s.selected_option == s.correct_option_key:
+        if is_interactive_coding:
+            coding_snapshot_indices.append((idx, sec_key, q_marks))
+            continue
+
+        if s.selected_option and s.selected_option == s.correct_option_key:
             s.is_correct = True
             section_scores[sec_key]["correct"] += 1
             section_scores[sec_key]["score"] += q_marks
-            total_score += q_marks
+            mcq_total_score += q_marks
             if sec_key in ("APTITUDE",):
                 aptitude_score += q_marks
             elif sec_key in ("CODING",):
-                coding_score += q_marks
+                legacy_coding_mcq_score += q_marks
         else:
             s.is_correct = False
 
-    # Attribute any already-reviewed or pending coding submissions only when attempt contains coding context
-    pending_review_exists = False
-    code_subs = []
+    # Attribute any coding submissions ONLY when attempt contains coding context (zero extra SQL on MCQ-only attempts)
+    authoritative_subs_by_pq = {}
     if has_coding_context:
-        from .models import CodeSubmission
-        code_subs = list(locked_attempt.code_submissions.order_by("-created_at"))
-        latest_by_q = {}
-        manual_by_q = {}
-        auto_by_q = {}
-        for sub in code_subs:
-            pq_id = sub.programming_question_id
-            if pq_id not in latest_by_q:
-                latest_by_q[pq_id] = sub
-            if sub.review_status in (
-                CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED,
-                CodeSubmission.ReviewStatus.MANUALLY_REJECTED,
-                CodeSubmission.ReviewStatus.MANUALLY_SCORED,
-            ):
-                if pq_id not in manual_by_q:
-                    manual_by_q[pq_id] = sub
-            elif sub.review_status == CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED:
-                if pq_id not in auto_by_q:
-                    auto_by_q[pq_id] = sub
-        reviewed_by_q = {
-            pq_id: manual_by_q.get(pq_id) or auto_by_q.get(pq_id)
-            for pq_id in (set(manual_by_q.keys()) | set(auto_by_q.keys()))
+        authoritative_subs_by_pq = get_authoritative_code_submissions(locked_attempt)
+        authoritative_subs_by_qid = {
+            sub.programming_question.question_id: sub
+            for sub in authoritative_subs_by_pq.values()
+            if sub.programming_question and sub.programming_question.question_id
         }
-        pending_review_exists = any(
-            sub.review_status in (
-                CodeSubmission.ReviewStatus.PENDING_REVIEW,
-                CodeSubmission.ReviewStatus.UNDER_REVIEW,
-            )
-            and pq_id not in reviewed_by_q
-            for pq_id, sub in latest_by_q.items()
-        )
-        reviewed_coding_float = sum(float(sub.score_awarded or 0.0) for sub in reviewed_by_q.values())
-        reviewed_coding_int = int(round(reviewed_coding_float))
-        if reviewed_by_q or pending_review_exists:
-            # Replace legacy option-based coding count with authoritative CodeSubmission score when CodeSubmissions exist
-            total_score -= coding_score
-            coding_score = reviewed_coding_int
-            total_score += coding_score
-            if "CODING" in section_scores:
-                section_scores["CODING"]["score"] = coding_score
-                section_scores["CODING"]["manual_evaluation_pending"] = pending_review_exists
+        evaluated_pq_ids = set()
+
+        for idx, sec_key, q_marks in coding_snapshot_indices:
+            s = snapshots[idx]
+            sub = authoritative_subs_by_qid.get(s.question_id)
+            if sub:
+                evaluated_pq_ids.add(sub.programming_question_id)
+                if sub.review_status in evaluated_coding_statuses:
+                    sub_score = float(sub.score_awarded or 0.0)
+                    sub_max = float(sub.max_marks or q_marks or 1.0)
+                    passed_full = (
+                        sub.review_status == "MANUALLY_ACCEPTED"
+                        or sub.verdict == "ACCEPTED"
+                        or (sub_max > 0 and sub_score >= sub_max)
+                    )
+                    s.is_correct = bool(passed_full)
+                    if passed_full:
+                        section_scores[sec_key]["correct"] += 1
+                    interactive_coding_float += sub_score
+                    updated_sec_score = round(float(section_scores[sec_key]["score"]) + sub_score, 2)
+                    section_scores[sec_key]["score"] = int(updated_sec_score) if updated_sec_score.is_integer() else updated_sec_score
+                else:
+                    s.is_correct = None
+                    if sub.review_status in manual_pending_statuses:
+                        pending_review_exists = True
+                        section_scores[sec_key]["manual_evaluation_pending"] = True
+                    elif sub.review_status == "EVALUATION_FAILED":
+                        section_scores[sec_key]["evaluation_failed"] = True
+            else:
+                s.is_correct = None
+
+        for pq_id, sub in authoritative_subs_by_pq.items():
+            if pq_id in evaluated_pq_ids:
+                continue
+            if sub.review_status in evaluated_coding_statuses:
+                sub_score = float(sub.score_awarded or 0.0)
+                interactive_coding_float += sub_score
+                if "CODING" in section_scores:
+                    updated_sec_score = round(float(section_scores["CODING"]["score"]) + sub_score, 2)
+                    section_scores["CODING"]["score"] = int(updated_sec_score) if updated_sec_score.is_integer() else updated_sec_score
+            elif sub.review_status in manual_pending_statuses:
+                pending_review_exists = True
+                if "CODING" in section_scores:
+                    section_scores["CODING"]["manual_evaluation_pending"] = True
+
+        # If CodeSubmissions replaced a legacy CODING MCQ bucket, deduct legacy count cleanly
+        if authoritative_subs_by_pq and coding_snapshot_indices and "CODING" in section_scores and legacy_coding_mcq_score:
+            mcq_total_score -= legacy_coding_mcq_score
+
+    if authoritative_subs_by_pq:
+        coding_score = int(round(interactive_coding_float))
+        total_score = mcq_total_score + coding_score
+    else:
+        coding_score = legacy_coding_mcq_score
+        total_score = mcq_total_score
 
     if pending_review_exists and final_state == AssessmentAttempt.State.SUBMITTED:
         final_state = AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION
 
     for sec_data in section_scores.values():
         if sec_data["max_marks"] > 0:
-            sec_data["percentage"] = round((sec_data["score"] / float(sec_data["max_marks"])) * 100.0, 2)
+            sec_data["percentage"] = round((float(sec_data["score"]) / float(sec_data["max_marks"])) * 100.0, 2)
 
     scoring_ms = (time.perf_counter() - scoring_start) * 1000.0
 
@@ -1506,7 +1584,10 @@ def finalize_assessment_attempt(attempt_or_id, final_state=AssessmentAttempt.Sta
     # Cache snapshots and code submissions on attempt instance so serializer accesses do not re-query
     locked_attempt._prefetched_objects_cache = getattr(locked_attempt, "_prefetched_objects_cache", {})
     locked_attempt._prefetched_objects_cache["question_snapshots"] = snapshots
-    locked_attempt._prefetched_objects_cache["code_submissions"] = code_subs
+    if "code_submissions" not in locked_attempt._prefetched_objects_cache:
+        locked_attempt._prefetched_objects_cache["code_submissions"] = (
+            list(locked_attempt.code_submissions.order_by("-created_at")) if has_coding_context else []
+        )
 
     service_ms = (time.perf_counter() - service_start) * 1000.0
     logger.info(
@@ -1683,14 +1764,148 @@ def evaluate_and_enforce_proctoring_policy(session, event, attempt):
     }
 
 
+def get_authoritative_code_submissions(attempt):
+    """
+    Resolve the single authoritative CodeSubmission per programming_question_id
+    without letting stale historical PENDING_REVIEW submissions shadow newer
+    automatic evaluations or newer candidate re-submissions shadow older passes.
+    """
+    from .models import CodeSubmission
+
+    prefetched = getattr(attempt, "_prefetched_objects_cache", {})
+    if "code_submissions" in prefetched:
+        subs = sorted(
+            attempt.code_submissions.all(),
+            key=lambda s: (
+                s.created_at.timestamp() if s.created_at else 0.0,
+                int(getattr(s, "submission_sequence", 0) or 0),
+                str(s.id),
+            ),
+            reverse=True,
+        )
+    else:
+        subs = list(
+            attempt.code_submissions.select_related("programming_question")
+            .order_by("-created_at", "-submission_sequence", "-id")
+        )
+
+    manual_final_statuses = {
+        CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED,
+        CodeSubmission.ReviewStatus.MANUALLY_REJECTED,
+        CodeSubmission.ReviewStatus.MANUALLY_SCORED,
+    }
+    latest_by_pq = {}
+    manual_by_pq = {}
+    for sub in subs:
+        pq_id = sub.programming_question_id
+        if pq_id not in latest_by_pq:
+            latest_by_pq[pq_id] = sub
+        if sub.review_status in manual_final_statuses and pq_id not in manual_by_pq:
+            manual_by_pq[pq_id] = sub
+
+    resolved = {}
+    for pq_id, latest_sub in latest_by_pq.items():
+        manual_sub = manual_by_pq.get(pq_id)
+        if manual_sub and (
+            manual_sub.id == latest_sub.id
+            or (
+                manual_sub.reviewed_at is not None
+                and latest_sub.created_at is not None
+                and manual_sub.reviewed_at >= latest_sub.created_at
+            )
+        ):
+            resolved[pq_id] = manual_sub
+        else:
+            resolved[pq_id] = latest_sub
+    return resolved
+
+
+def get_attempt_coding_evaluation_summary(attempt):
+    """
+    Compute canonical coding evaluation status and per-category counts for Live Sessions,
+    Attempt Review, and Results without conflating submission and finalization or treating
+    AUTO_BROWSER_EVALUATED submissions as requiring manual verification.
+    """
+    from .models import CodeSubmission
+
+    delivery_mode = attempt.assessment.delivery_mode if attempt.assessment else "MCQ"
+    if delivery_mode == "PDF_CODING":
+        pending = attempt.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION
+        return {
+            "coding_eval_status": "MANUAL_REVIEW_REQUIRED" if pending else "FINALIZED",
+            "is_manual_evaluation_pending": pending,
+            "coding_submissions_count": 0,
+            "auto_evaluated_count": 0,
+            "manual_finalized_count": 0 if pending else 1,
+            "in_progress_count": 0,
+            "failed_eval_count": 0,
+            "manual_pending_count": 1 if pending else 0,
+        }
+
+    auth_by_pq = get_authoritative_code_submissions(attempt)
+    auto_count = 0
+    manual_final_count = 0
+    in_progress_count = 0
+    failed_count = 0
+    manual_pending_count = 0
+
+    for sub in auth_by_pq.values():
+        st = sub.review_status
+        if st == CodeSubmission.ReviewStatus.EVALUATION_FAILED:
+            failed_count += 1
+        elif st == CodeSubmission.ReviewStatus.EVALUATION_IN_PROGRESS:
+            in_progress_count += 1
+        elif st == CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED:
+            auto_count += 1
+        elif st in (
+            CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED,
+            CodeSubmission.ReviewStatus.MANUALLY_REJECTED,
+            CodeSubmission.ReviewStatus.MANUALLY_SCORED,
+        ):
+            manual_final_count += 1
+        else:
+            manual_pending_count += 1
+
+    total_subs = len(auth_by_pq)
+    is_manual_pending = bool(
+        manual_pending_count > 0 or attempt.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION
+    )
+
+    if failed_count > 0:
+        eval_status = "EVALUATION_FAILED"
+    elif in_progress_count > 0:
+        eval_status = "IN_PROGRESS"
+    elif is_manual_pending:
+        eval_status = "MANUAL_REVIEW_REQUIRED"
+    elif total_subs == 0:
+        eval_status = "NONE"
+    elif manual_final_count > 0 and auto_count == 0:
+        eval_status = "FINALIZED"
+    elif manual_final_count > 0 and attempt.state in AssessmentAttempt.TERMINAL_STATES:
+        eval_status = "FINALIZED"
+    else:
+        eval_status = "AUTO_EVALUATED"
+
+    return {
+        "coding_eval_status": eval_status,
+        "is_manual_evaluation_pending": is_manual_pending,
+        "coding_submissions_count": total_subs,
+        "auto_evaluated_count": auto_count,
+        "manual_finalized_count": manual_final_count,
+        "in_progress_count": in_progress_count,
+        "failed_eval_count": failed_count,
+        "manual_pending_count": manual_pending_count,
+    }
+
+
 @transaction.atomic
 def recalculate_attempt_coding_scores(attempt_or_id):
     """
     Recalculates authoritative coding_score, total_score, percentage, section_scores,
-    and transitions state cleanly once manual code evaluation completes without
+    coding snapshot correctness, and transitions attempt state cleanly without
     altering MCQ scoring.
     """
-    from .models import CodeSubmission
+    from .models import CodeSubmission, AttemptQuestionSnapshot
 
     attempt_id = attempt_or_id.id if isinstance(attempt_or_id, AssessmentAttempt) else attempt_or_id
     locked_attempt = (
@@ -1702,16 +1917,38 @@ def recalculate_attempt_coding_scores(attempt_or_id):
     if not locked_attempt:
         return None
 
-    snapshots = list(locked_attempt.question_snapshots.all())
+    snapshots = list(locked_attempt.question_snapshots.select_related("question__programming_details").all())
     marks_map = {}
     if locked_attempt.assessment_id:
         for alloc in locked_attempt.assessment.section_allocations.select_related("section").all():
             marks_map[alloc.section.code.upper()] = alloc.marks_per_question
             marks_map[alloc.section.name.upper()] = alloc.marks_per_question
 
+    authoritative_subs_by_pq = get_authoritative_code_submissions(locked_attempt)
+    authoritative_subs_by_qid = {
+        sub.programming_question.question_id: sub
+        for sub in authoritative_subs_by_pq.values()
+        if sub.programming_question and sub.programming_question.question_id
+    }
+
+    evaluated_statuses = (
+        CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED,
+        CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED,
+        CodeSubmission.ReviewStatus.MANUALLY_REJECTED,
+        CodeSubmission.ReviewStatus.MANUALLY_SCORED,
+    )
+    manual_pending_statuses = (
+        CodeSubmission.ReviewStatus.PENDING_REVIEW,
+        CodeSubmission.ReviewStatus.UNDER_REVIEW,
+    )
+
     mcq_total = 0
     aptitude_score = 0
+    coding_score_float = 0.0
     section_scores = {}
+    evaluated_pq_ids = set()
+    pending_exists = False
+    dirty_snapshots = []
 
     for s in snapshots:
         sec_key = (s.section_type or "GENERAL").strip().upper()
@@ -1730,62 +1967,67 @@ def recalculate_attempt_coding_scores(attempt_or_id):
         section_scores[sec_key]["total_questions"] += 1
         section_scores[sec_key]["max_marks"] += q_marks
 
-        is_interactive_coding = bool(s.programming_data)
-        if not is_interactive_coding and s.is_correct:
+        is_interactive_coding = bool(s.programming_data) or (
+            s.question_id is not None and getattr(s.question, "programming_details", None) is not None
+        )
+        if is_interactive_coding:
+            sub = authoritative_subs_by_qid.get(s.question_id)
+            next_is_correct = None
+            if sub:
+                evaluated_pq_ids.add(sub.programming_question_id)
+                if sub.review_status in evaluated_statuses:
+                    sub_score = float(sub.score_awarded or 0.0)
+                    sub_max = float(sub.max_marks or q_marks or 1.0)
+                    passed_full = (
+                        sub.review_status == CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED
+                        or sub.verdict == CodeSubmission.Verdict.ACCEPTED
+                        or (sub_max > 0 and sub_score >= sub_max)
+                    )
+                    next_is_correct = bool(passed_full)
+                    if passed_full:
+                        section_scores[sec_key]["correct"] += 1
+                    coding_score_float += sub_score
+                    updated_sec_score = round(float(section_scores[sec_key]["score"]) + sub_score, 2)
+                    section_scores[sec_key]["score"] = int(updated_sec_score) if updated_sec_score.is_integer() else updated_sec_score
+                elif sub.review_status in manual_pending_statuses:
+                    pending_exists = True
+                    section_scores[sec_key]["manual_evaluation_pending"] = True
+                elif sub.review_status == CodeSubmission.ReviewStatus.EVALUATION_FAILED:
+                    section_scores[sec_key]["evaluation_failed"] = True
+
+            if s.is_correct != next_is_correct:
+                s.is_correct = next_is_correct
+                dirty_snapshots.append(s)
+        elif s.is_correct:
             section_scores[sec_key]["correct"] += 1
             section_scores[sec_key]["score"] += q_marks
             mcq_total += q_marks
             if sec_key in ("APTITUDE",):
                 aptitude_score += q_marks
 
-    subs = list(locked_attempt.code_submissions.order_by("-created_at"))
-    latest_by_question = {}
-    manual_by_question = {}
-    auto_by_question = {}
-    for sub in subs:
-        pq_id = sub.programming_question_id
-        if pq_id not in latest_by_question:
-            latest_by_question[pq_id] = sub
-        if sub.review_status in (
-            CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED,
-            CodeSubmission.ReviewStatus.MANUALLY_REJECTED,
-            CodeSubmission.ReviewStatus.MANUALLY_SCORED,
-        ):
-            if pq_id not in manual_by_question:
-                manual_by_question[pq_id] = sub
-        elif sub.review_status == CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED:
-            if pq_id not in auto_by_question:
-                auto_by_question[pq_id] = sub
+    for pq_id, sub in authoritative_subs_by_pq.items():
+        if pq_id in evaluated_pq_ids:
+            continue
+        if sub.review_status in evaluated_statuses:
+            sub_score = float(sub.score_awarded or 0.0)
+            coding_score_float += sub_score
+            if "CODING" in section_scores:
+                updated_sec_score = round(float(section_scores["CODING"]["score"]) + sub_score, 2)
+                section_scores["CODING"]["score"] = int(updated_sec_score) if updated_sec_score.is_integer() else updated_sec_score
+        elif sub.review_status in manual_pending_statuses:
+            pending_exists = True
+            if "CODING" in section_scores:
+                section_scores["CODING"]["manual_evaluation_pending"] = True
 
-    reviewed_by_question = {
-        pq_id: manual_by_question.get(pq_id) or auto_by_question.get(pq_id)
-        for pq_id in (set(manual_by_question.keys()) | set(auto_by_question.keys()))
-    }
+    if dirty_snapshots:
+        AttemptQuestionSnapshot.objects.bulk_update(dirty_snapshots, ["is_correct"])
 
-    pending_exists = any(
-        sub.review_status in (
-            CodeSubmission.ReviewStatus.PENDING_REVIEW,
-            CodeSubmission.ReviewStatus.UNDER_REVIEW,
-        )
-        and pq_id not in reviewed_by_question
-        for pq_id, sub in latest_by_question.items()
-    )
-
-    coding_score = int(round(sum(float(sub.score_awarded or 0.0) for sub in reviewed_by_question.values())))
+    coding_score = int(round(coding_score_float))
     total_score = mcq_total + coding_score
-
-    if "CODING" in section_scores:
-        section_scores["CODING"]["score"] = coding_score
-        section_scores["CODING"]["correct"] = sum(
-            1
-            for sub in reviewed_by_question.values()
-            if sub.review_status == CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED or (sub.score_awarded or 0) > 0
-        )
-        section_scores["CODING"]["manual_evaluation_pending"] = pending_exists
 
     for sec_data in section_scores.values():
         if sec_data["max_marks"] > 0:
-            sec_data["percentage"] = round((sec_data["score"] / float(sec_data["max_marks"])) * 100.0, 2)
+            sec_data["percentage"] = round((float(sec_data["score"]) / float(sec_data["max_marks"])) * 100.0, 2)
 
     max_marks = (
         locked_attempt.assessment.total_marks

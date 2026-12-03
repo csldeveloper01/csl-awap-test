@@ -89,7 +89,15 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
 
   const handleSaveCodeReview = async (
     submissionId: string,
-    overrideStatus?: 'PENDING_REVIEW' | 'UNDER_REVIEW' | 'MANUALLY_ACCEPTED' | 'MANUALLY_REJECTED' | 'MANUALLY_SCORED',
+    overrideStatus?:
+      | 'PENDING_REVIEW'
+      | 'UNDER_REVIEW'
+      | 'EVALUATION_IN_PROGRESS'
+      | 'AUTO_BROWSER_EVALUATED'
+      | 'EVALUATION_FAILED'
+      | 'MANUALLY_ACCEPTED'
+      | 'MANUALLY_REJECTED'
+      | 'MANUALLY_SCORED',
     overrideScore?: number
   ) => {
     const draft = codeReviewDrafts[submissionId] || {
@@ -100,6 +108,9 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
     const statusToSave = (overrideStatus || draft.review_status) as
       | 'PENDING_REVIEW'
       | 'UNDER_REVIEW'
+      | 'EVALUATION_IN_PROGRESS'
+      | 'AUTO_BROWSER_EVALUATED'
+      | 'EVALUATION_FAILED'
       | 'MANUALLY_ACCEPTED'
       | 'MANUALLY_REJECTED'
       | 'MANUALLY_SCORED';
@@ -258,8 +269,23 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
 
   const sections = review ? Array.from(new Set(review.questions.map((q) => q.section_type).filter(Boolean))) : [];
 
+  const getSnapshotQuestionType = (q: AdminAttemptReview['questions'][number]): 'MCQ' | 'CODING' | string => {
+    const explicit = (q.question_type || '').trim().toUpperCase();
+    if (explicit) return explicit;
+    if (q.programming_data || q.coding_evaluation) return 'CODING';
+    return 'MCQ';
+  };
+
   const filteredQuestions = review.questions.filter((q) => {
     if (sectionFilter !== 'ALL' && q.section_type !== sectionFilter) return false;
+    const qType = getSnapshotQuestionType(q);
+    if (qType === 'CODING') {
+      const hasSub = Boolean(q.coding_evaluation?.has_submission);
+      if (statusFilter === 'CORRECT' && q.is_correct !== true) return false;
+      if (statusFilter === 'INCORRECT' && (!hasSub || q.is_correct !== false)) return false;
+      if (statusFilter === 'UNANSWERED' && hasSub) return false;
+      return true;
+    }
     if (statusFilter === 'CORRECT' && q.is_correct !== true) return false;
     if (statusFilter === 'INCORRECT' && (q.is_correct === true || !q.selected_option)) return false;
     if (statusFilter === 'UNANSWERED' && (q.selected_option && q.selected_option.trim())) return false;
@@ -415,7 +441,15 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
               ) : (
                 <>
                   <div style={{ fontSize: '26px', fontWeight: 800, color: '#0B2E6F', margin: '2px 0' }}>
-                    {review.total_score} <span style={{ fontSize: '14px', color: '#94A3B8' }}>/ {review.total_questions || review.questions.length}</span>
+                    {review.total_score}{' '}
+                    <span style={{ fontSize: '14px', color: '#94A3B8' }}>
+                      /{' '}
+                      {review.section_scores && Object.keys(review.section_scores).length > 0
+                        ? Object.values(review.section_scores).reduce((acc, s) => acc + Number(s.max_marks || 0), 0)
+                        : review.questions.reduce((acc, q) => acc + Number(q.max_marks ?? 1), 0) ||
+                          review.total_questions ||
+                          review.questions.length}
+                    </span>
                   </div>
                   <div style={{ fontSize: '12px', color: '#16A34A', fontWeight: 800 }}>{review.percentage}%</div>
                 </>
@@ -426,7 +460,9 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
             {sections.length > 0 ? (
               sections.map((sec, idx) => {
                 const secQuestions = review.questions.filter((q) => q.section_type === sec);
-                const secCorrect = secQuestions.filter((q) => q.is_correct === true).length;
+                const secScoreObj = review.section_scores?.[sec.toUpperCase()];
+                const secScore = secScoreObj ? secScoreObj.score : secQuestions.reduce((acc, q) => acc + (q.marks_awarded ?? (q.is_correct === true ? 1 : 0)), 0);
+                const secMaxMarks = secScoreObj ? secScoreObj.max_marks : secQuestions.reduce((acc, q) => acc + (q.max_marks ?? 1), 0);
                 return (
                   <div
                     key={sec}
@@ -442,9 +478,11 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
                       {sec}
                     </div>
                     <div style={{ fontSize: '22px', fontWeight: 800, color: idx % 2 === 0 ? '#1455B8' : '#059669', margin: '2px 0' }}>
-                      {secCorrect} <span style={{ fontSize: '13px', color: '#94A3B8' }}>/ {secQuestions.length}</span>
+                      {secScore} <span style={{ fontSize: '13px', color: '#94A3B8' }}>/ {secMaxMarks}</span>
                     </div>
-                    <div style={{ fontSize: '11px', color: '#64748B' }}>Section {idx + 1}</div>
+                    <div style={{ fontSize: '11px', color: '#64748B' }}>
+                      {secQuestions.length} {secQuestions.length === 1 ? 'Question' : 'Questions'}
+                    </div>
                   </div>
                 );
               })
@@ -678,10 +716,12 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
             <div>
               <h3 style={{ fontSize: '17px', fontWeight: 700, color: tokens.textPrimary, margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                💻 Candidate Code Submissions &amp; Manual Evaluation
+                Candidate Code Submissions &amp; Evaluation
               </h3>
               <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: tokens.textMuted }}>
-                All chronological submissions are preserved. Browser sample execution telemetry is unverified until evaluated by an administrator.
+                {review.is_manual_evaluation_pending
+                  ? 'Chronological submissions with items requiring administrator review.'
+                  : 'Chronological submissions. Browser-executed coding submissions are automatically evaluated and scored unless overridden by an administrator.'}
               </p>
             </div>
             <span style={{ fontSize: '12px', fontWeight: 700, color: tokens.textSecondary }}>
@@ -754,26 +794,48 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
                 </div>
 
                 <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {/* Non-Authoritative Browser Evaluation / Telemetry Notice */}
+                  {/* Evaluation Status Notice */}
                   {(sub.evaluation_summary && Object.keys(sub.evaluation_summary).length > 0) && (
                     <div
                       style={{
                         padding: '10px 14px',
                         borderRadius: '8px',
-                        backgroundColor: tokens.warningBg,
-                        border: `1px solid ${tokens.warningBorder}`,
-                        color: tokens.warningText,
+                        backgroundColor:
+                          sub.review_status === 'EVALUATION_FAILED'
+                            ? tokens.dangerBg
+                            : sub.review_status === 'AUTO_BROWSER_EVALUATED'
+                            ? tokens.cslBlueSoftBg
+                            : tokens.warningBg,
+                        border: `1px solid ${
+                          sub.review_status === 'EVALUATION_FAILED'
+                            ? tokens.dangerBorder
+                            : sub.review_status === 'AUTO_BROWSER_EVALUATED'
+                            ? tokens.borderStrong
+                            : tokens.warningBorder
+                        }`,
+                        color:
+                          sub.review_status === 'EVALUATION_FAILED'
+                            ? tokens.dangerText
+                            : sub.review_status === 'AUTO_BROWSER_EVALUATED'
+                            ? tokens.cslBlueSoftText
+                            : tokens.warningText,
                         fontSize: '12px',
                       }}
                     >
-                      <strong>Browser Automatic Evaluation (Unverified — Client-Controlled Browser):</strong>{' '}
+                      <strong>
+                        {sub.review_status === 'EVALUATION_FAILED'
+                          ? 'Automatic Evaluation Failed:'
+                          : sub.review_status === 'AUTO_BROWSER_EVALUATED'
+                          ? 'Automatically Evaluated (No Manual Verification Required):'
+                          : 'Browser Automatic Evaluation Summary:'}
+                      </strong>{' '}
                       Passed <strong>{sub.evaluation_summary.passed_count ?? sub.passed_test_cases}/{sub.evaluation_summary.total_test_cases ?? sub.total_test_cases}</strong> cases
                       {' · '}Verdict: <strong>{sub.verdict}</strong>
                       {' · '}Mode: <strong>{sub.evaluation_summary.comparison_mode || 'TRIMMED'}</strong>
-                      {sub.evaluation_summary.score_clamped ? ' · ⚠ Score clamped to max marks server-side' : ''}
+                      {sub.evaluation_summary.score_clamped ? ' · Score clamped to max marks server-side' : ''}
                     </div>
                   )}
-                  {browserMeta && Object.keys(browserMeta).length > 0 && (
+                  {browserMeta && Object.keys(browserMeta).length > 0 && sub.review_status !== 'AUTO_BROWSER_EVALUATED' && (
                     <div
                       style={{
                         padding: '10px 14px',
@@ -784,7 +846,7 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
                         fontSize: '12px',
                       }}
                     >
-                      <strong>Unverified Browser Run Telemetry (Non-Authoritative):</strong>{' '}
+                      <strong>Browser Execution Telemetry (Non-Authoritative):</strong>{' '}
                       Runtime: {browserMeta.runtime_name || 'Browser'} · Status: <strong>{browserMeta.browser_status || 'N/A'}</strong>
                       {typeof browserMeta.public_samples_attempted === 'number' && browserMeta.public_samples_attempted > 0
                         ? ` · Public Samples Passed: ${browserMeta.public_samples_passed ?? 0}/${browserMeta.public_samples_attempted}`
@@ -867,7 +929,10 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
                             fontWeight: 600,
                           }}
                         >
-                          <option value="PENDING_REVIEW">Pending Review</option>
+                          <option value="AUTO_BROWSER_EVALUATED">Automatically Evaluated</option>
+                          <option value="EVALUATION_IN_PROGRESS">Evaluation In Progress</option>
+                          <option value="EVALUATION_FAILED">Evaluation Failed</option>
+                          <option value="PENDING_REVIEW">Manual Review Required (Pending)</option>
                           <option value="UNDER_REVIEW">Under Review</option>
                           <option value="MANUALLY_ACCEPTED">Manually Accepted (Full Marks)</option>
                           <option value="MANUALLY_SCORED">Manually Scored</option>
@@ -891,7 +956,9 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
                               [sub.id]: {
                                 ...draft,
                                 score_awarded: e.target.value,
-                                review_status: draft.review_status === 'PENDING_REVIEW' || draft.review_status === 'UNDER_REVIEW' ? 'MANUALLY_SCORED' : draft.review_status,
+                                review_status: ['PENDING_REVIEW', 'UNDER_REVIEW', 'AUTO_BROWSER_EVALUATED', 'EVALUATION_FAILED'].includes(draft.review_status)
+                                  ? 'MANUALLY_SCORED'
+                                  : draft.review_status,
                               },
                             }))
                           }
@@ -1213,10 +1280,282 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
           </div>
         ) : (
           filteredQuestions.map((q) => {
+            const qType = getSnapshotQuestionType(q);
+            const maxMarks = q.max_marks ?? 1;
+
+            if (qType === 'CODING') {
+              const evalInfo = q.coding_evaluation;
+              const hasSub = Boolean(evalInfo?.has_submission);
+              const evalState = evalInfo?.evaluation_state || (hasSub ? 'MANUAL_REVIEW_REQUIRED' : 'NOT_SUBMITTED');
+              const marksAwarded = q.marks_awarded !== undefined ? q.marks_awarded : (evalInfo?.score_awarded ?? 0);
+              const passedCases = evalInfo?.passed_test_cases ?? 0;
+              const totalCases = evalInfo?.total_test_cases ?? 0;
+              const isFullPass = q.is_correct === true || (totalCases > 0 && passedCases === totalCases && evalState !== 'EVALUATION_FAILED');
+              const isEvalFailed = evalState === 'EVALUATION_FAILED';
+              const isManualPending = evalState === 'MANUAL_REVIEW_REQUIRED';
+              const isInProgress = evalState === 'IN_PROGRESS';
+
+              const cardBorderColor = isEvalFailed
+                ? '#FCA5A5'
+                : isFullPass
+                ? '#86EFAC'
+                : isManualPending || isInProgress
+                ? '#FCD34D'
+                : '#E2E8F0';
+
+              const evalBadgeLabel =
+                evalState === 'AUTO_EVALUATED'
+                  ? `Automatically Evaluated (${marksAwarded} / ${maxMarks} Marks)`
+                  : evalState === 'FINALIZED'
+                  ? `Finalized (${marksAwarded} / ${maxMarks} Marks)`
+                  : evalState === 'EVALUATION_FAILED'
+                  ? 'Evaluation Failed (0 Marks)'
+                  : evalState === 'IN_PROGRESS'
+                  ? 'Evaluation In Progress'
+                  : evalState === 'MANUAL_REVIEW_REQUIRED'
+                  ? 'Manual Review Required'
+                  : 'No Code Submitted (0 Marks)';
+
+              const evalBadgeStyle =
+                evalState === 'EVALUATION_FAILED'
+                  ? { bg: '#FEE2E2', fg: '#991B1B' }
+                  : evalState === 'IN_PROGRESS'
+                  ? { bg: '#EFF6FF', fg: '#1D4ED8' }
+                  : evalState === 'MANUAL_REVIEW_REQUIRED'
+                  ? { bg: '#FEF3C7', fg: '#92400E' }
+                  : evalState === 'NOT_SUBMITTED'
+                  ? { bg: '#F1F5F9', fg: '#64748B' }
+                  : isFullPass || marksAwarded > 0
+                  ? { bg: '#DCFCE7', fg: '#166534' }
+                  : { bg: '#FEE2E2', fg: '#991B1B' };
+
+              return (
+                <div
+                  key={q.id}
+                  data-testid="review-coding-question-card"
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '14px',
+                    border: `1.5px solid ${cardBorderColor}`,
+                    padding: '20px 24px',
+                    boxShadow: '0 2px 8px rgba(11, 46, 111, 0.03)',
+                  }}
+                >
+                  {/* Coding Question Header */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: '12px',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 800, fontSize: '13px', color: '#0B2E6F' }}>
+                        Question #{q.question_order}
+                      </span>
+                      <span
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          backgroundColor: '#ECFDF5',
+                          color: '#059669',
+                        }}
+                      >
+                        {q.section_type} · CODING
+                      </span>
+                      {evalInfo?.language && (
+                        <span
+                          style={{
+                            padding: '2px 8px',
+                            borderRadius: '4px',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            backgroundColor: '#EEF2FF',
+                            color: '#3730A3',
+                          }}
+                        >
+                          {evalInfo.language.toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+
+                    <span
+                      data-testid="review-coding-status-badge"
+                      style={{
+                        padding: '3px 12px',
+                        borderRadius: '9999px',
+                        backgroundColor: evalBadgeStyle.bg,
+                        color: evalBadgeStyle.fg,
+                        fontWeight: 800,
+                        fontSize: '11px',
+                      }}
+                    >
+                      {evalBadgeLabel}
+                    </span>
+                  </div>
+
+                  {/* Coding Prompt */}
+                  <div
+                    style={{
+                      fontSize: '15px',
+                      fontWeight: 600,
+                      color: '#111111',
+                      marginBottom: '14px',
+                      lineHeight: 1.5,
+                      whiteSpace: 'pre-wrap',
+                    }}
+                  >
+                    {q.prompt}
+                  </div>
+
+                  {/* Execution & Evaluation Summary */}
+                  {hasSub ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                          gap: '10px',
+                          padding: '10px 14px',
+                          borderRadius: '8px',
+                          backgroundColor: '#F8FAFC',
+                          border: '1px solid #E2E8F0',
+                          fontSize: '12px',
+                        }}
+                      >
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 700, fontSize: '11px' }}>TEST CASES PASSED</div>
+                          <div style={{ fontWeight: 800, color: '#0F172A', marginTop: '2px' }}>
+                            {totalCases > 0 ? `${passedCases} / ${totalCases}` : 'Manual Evaluation'}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 700, fontSize: '11px' }}>VERDICT</div>
+                          <div style={{ fontWeight: 800, color: '#0F172A', marginTop: '2px' }}>
+                            {evalInfo?.verdict || 'PENDING'}
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: '#64748B', fontWeight: 700, fontSize: '11px' }}>AWARDED MARKS</div>
+                          <div style={{ fontWeight: 800, color: '#0B2E6F', marginTop: '2px' }}>
+                            {marksAwarded} / {maxMarks}
+                          </div>
+                        </div>
+                        {typeof evalInfo?.execution_time_ms === 'number' && evalInfo.execution_time_ms > 0 && (
+                          <div>
+                            <div style={{ color: '#64748B', fontWeight: 700, fontSize: '11px' }}>EXECUTION TIME</div>
+                            <div style={{ fontWeight: 800, color: '#0F172A', marginTop: '2px' }}>
+                              {evalInfo.execution_time_ms} ms
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {evalInfo?.compile_output && (
+                        <div
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '8px',
+                            backgroundColor: '#FEF2F2',
+                            border: '1px solid #FECACA',
+                            color: '#991B1B',
+                            fontSize: '12px',
+                            fontFamily: 'monospace',
+                            whiteSpace: 'pre-wrap',
+                          }}
+                        >
+                          <strong>Compiler / Runtime Diagnostics:</strong>{'\n'}
+                          {evalInfo.compile_output}
+                        </div>
+                      )}
+
+                      {evalInfo?.source_code && (
+                        <div>
+                          <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                            Submitted Source Code (Submission #{evalInfo.submission_sequence || 1})
+                          </div>
+                          <pre
+                            style={{
+                              backgroundColor: '#0F172A',
+                              color: '#E2E8F0',
+                              padding: '12px 14px',
+                              borderRadius: '8px',
+                              fontSize: '12px',
+                              fontFamily: tokens.monoFamily,
+                              margin: 0,
+                              overflowX: 'auto',
+                              maxHeight: '220px',
+                              whiteSpace: 'pre-wrap',
+                            }}
+                          >
+                            {evalInfo.source_code}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: '8px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px dashed #CBD5E1',
+                        color: '#64748B',
+                        fontSize: '13px',
+                      }}
+                    >
+                      Candidate did not submit source code for this programming problem.
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            if (qType !== 'MCQ') {
+              return (
+                <div
+                  key={q.id}
+                  data-testid="review-unknown-question-card"
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderRadius: '14px',
+                    border: '1.5px solid #E2E8F0',
+                    padding: '20px 24px',
+                    boxShadow: '0 2px 8px rgba(11, 46, 111, 0.03)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontWeight: 800, fontSize: '13px', color: '#0B2E6F' }}>
+                        Question #{q.question_order}
+                      </span>
+                      <span style={{ padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: 700, backgroundColor: '#F1F5F9', color: '#475569' }}>
+                        {q.section_type} · {qType}
+                      </span>
+                    </div>
+                    <span style={{ padding: '3px 12px', borderRadius: '9999px', backgroundColor: '#F1F5F9', color: '#475569', fontWeight: 700, fontSize: '11px' }}>
+                      Marks: {q.marks_awarded ?? 0} / {maxMarks}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '15px', fontWeight: 600, color: '#111111', lineHeight: 1.5, marginBottom: '10px' }}>
+                    {q.prompt}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#64748B', backgroundColor: '#F8FAFC', padding: '10px 12px', borderRadius: '8px' }}>
+                    Question type <code>{qType}</code> does not use multiple-choice options. Response recorded: <code>{q.selected_option || 'None'}</code>.
+                  </div>
+                </div>
+              );
+            }
+
             const isCorrect = q.is_correct === true;
             const isUnanswered = !q.selected_option || !q.selected_option.trim();
             const isIncorrect = !isUnanswered && !isCorrect;
-            const marksAwarded = q.marks_awarded !== undefined ? q.marks_awarded : isCorrect ? 1 : 0;
+            const marksAwarded = q.marks_awarded !== undefined ? q.marks_awarded : isCorrect ? maxMarks : 0;
 
             const optionsMap = [
               { key: 'A', text: q.option_a_text },
@@ -1228,6 +1567,7 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
             return (
               <div
                 key={q.id}
+                data-testid="review-mcq-question-card"
                 style={{
                   backgroundColor: '#FFFFFF',
                   borderRadius: '14px',
@@ -1279,7 +1619,7 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
                           fontSize: '11px',
                         }}
                       >
-                        ✓ Correct (+{marksAwarded} Mark)
+                        ✓ Correct (+{marksAwarded} Mark{marksAwarded === 1 ? '' : 's'})
                       </span>
                     ) : isIncorrect ? (
                       <span

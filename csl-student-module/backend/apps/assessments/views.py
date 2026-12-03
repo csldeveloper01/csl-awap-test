@@ -2425,8 +2425,58 @@ class StudentCodeSubmitView(APIView):
 
             valid_verdicts = set(CodeSubmission.Verdict.values)
             raw_verdict = str(eval_dict.get("verdict") or eval_dict.get("overall_status") or "").strip().upper()
+            pipeline_failed_verdicts = {
+                "INTERNAL_ERROR",
+                "RUNTIME_LOAD_ERROR",
+                "BROWSER_RUNTIME_UNSUPPORTED",
+                "EVALUATION_FAILED",
+                "CANCELLED",
+            }
+            eval_failed_flag = bool(eval_dict.get("evaluation_failed")) or (raw_verdict in pipeline_failed_verdicts)
 
-            if has_browser_evaluation:
+            try:
+                total_cases = max(0, min(500, int(eval_dict.get("total_test_cases", len(tc_items)) or 0)))
+            except (TypeError, ValueError):
+                total_cases = len(tc_items)
+
+            if has_browser_evaluation and eval_failed_flag:
+                verdict = raw_verdict if raw_verdict in valid_verdicts else CodeSubmission.Verdict.INTERNAL_ERROR
+                review_status = CodeSubmission.ReviewStatus.EVALUATION_FAILED
+                client_raw_score = 0.0
+                validated_score = 0.0
+                score_clamped = False
+                passed_cases = 0
+                try:
+                    exec_ms = max(0.0, float(eval_dict.get("execution_time_ms", 0.0) or 0.0))
+                except (TypeError, ValueError):
+                    exec_ms = 0.0
+                compile_out = str(
+                    eval_dict.get("compilation_errors")
+                    or eval_dict.get("runtime_errors")
+                    or eval_dict.get("error_message")
+                    or ""
+                )[:4000]
+                sanitized_eval_summary = {
+                    "total_test_cases": total_cases,
+                    "passed_count": 0,
+                    "failed_count": total_cases,
+                    "score_awarded": 0.0,
+                    "client_submitted_score_raw": 0.0,
+                    "score_clamped": False,
+                    "max_marks": max_marks,
+                    "comparison_mode": str(eval_dict.get("comparison_mode") or "TRIMMED")[:32],
+                    "verdict": verdict,
+                    "evaluation_failed": True,
+                    "execution_time_ms": exec_ms,
+                    "engine_version": engine_version or str(eval_dict.get("engine_version") or "browser-wasm-v1")[:80],
+                    "untrusted_browser_evaluation": True,
+                    "is_authoritative": False,
+                    "security_note": "Candidate-controlled browsers can manipulate local execution and evaluation results.",
+                    "recorded_at": timezone.now().isoformat(),
+                }
+                if not engine_version:
+                    engine_version = sanitized_eval_summary["engine_version"]
+            elif has_browser_evaluation and (total_cases > 0 or (raw_verdict and raw_verdict != CodeSubmission.Verdict.PENDING)):
                 verdict = raw_verdict if raw_verdict in valid_verdicts else CodeSubmission.Verdict.PENDING
                 review_status = CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED
 
@@ -2440,10 +2490,6 @@ class StudentCodeSubmitView(APIView):
                 validated_score = round(min(max(0.0, client_raw_score), max_marks), 2)
                 score_clamped = client_raw_score > max_marks or client_raw_score < 0.0
 
-                try:
-                    total_cases = max(0, min(500, int(eval_dict.get("total_test_cases", len(tc_items)) or 0)))
-                except (TypeError, ValueError):
-                    total_cases = len(tc_items)
                 try:
                     passed_cases = max(0, min(total_cases or len(tc_items), int(eval_dict.get("passed_count", 0) or 0)))
                 except (TypeError, ValueError):
@@ -2567,8 +2613,24 @@ class StudentCodeSubmitView(APIView):
                 snapshot.answered_at = timezone.now()
                 snapshot.save(update_fields=["answered_at", "updated_at"])
 
-            if has_browser_evaluation:
-                recalculate_attempt_coding_scores(attempt)
+            recalculate_attempt_coding_scores(attempt)
+
+        if submission.review_status == CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED:
+            eval_state = "AUTO_EVALUATED"
+            resp_msg = (
+                f"Solution automatically evaluated ({submission.passed_test_cases}/{submission.total_test_cases} cases passed) and stored."
+            )
+        elif submission.review_status == CodeSubmission.ReviewStatus.EVALUATION_FAILED:
+            eval_state = "EVALUATION_FAILED"
+            resp_msg = (
+                "Automatic code evaluation failed to complete cleanly. Your code was stored; please retry or contact an administrator."
+            )
+        elif submission.review_status == CodeSubmission.ReviewStatus.EVALUATION_IN_PROGRESS:
+            eval_state = "IN_PROGRESS"
+            resp_msg = "Code evaluation is currently in progress."
+        else:
+            eval_state = "MANUAL_REVIEW_REQUIRED"
+            resp_msg = "Solution submitted successfully and requires manual evaluation."
 
         return Response(
             {
@@ -2579,6 +2641,7 @@ class StudentCodeSubmitView(APIView):
                 "engine_version": submission.engine_version,
                 "status": submission.review_status,
                 "review_status": submission.review_status,
+                "evaluation_state": eval_state,
                 "verdict": submission.verdict,
                 "score_awarded": submission.score_awarded,
                 "score": submission.score_awarded,
@@ -2586,16 +2649,16 @@ class StudentCodeSubmitView(APIView):
                 "total_test_cases": submission.total_test_cases,
                 "passed_test_cases": submission.passed_test_cases,
                 "is_authoritative_score": False,
-                "requires_manual_evaluation": not has_browser_evaluation,
+                "requires_manual_evaluation": submission.review_status in (
+                    CodeSubmission.ReviewStatus.PENDING_REVIEW,
+                    CodeSubmission.ReviewStatus.UNDER_REVIEW,
+                    CodeSubmission.ReviewStatus.EVALUATION_FAILED,
+                ),
                 "evaluation_summary": submission.evaluation_summary,
                 "results": created_results,
                 "browser_execution_metadata": submission.browser_execution_metadata,
                 "created_at": submission.created_at.isoformat() if submission.created_at else None,
-                "message": (
-                    f"Solution evaluated ({submission.passed_test_cases}/{submission.total_test_cases} cases passed) and stored."
-                    if has_browser_evaluation
-                    else "Solution submitted successfully and is pending evaluation."
-                ),
+                "message": resp_msg,
             },
             status=status.HTTP_201_CREATED,
         )

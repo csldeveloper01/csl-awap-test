@@ -56,6 +56,9 @@ import {
   getAdminAssessmentPoolSources,
   linkAdminAssessmentPoolSource,
   unlinkAdminAssessmentPoolSource,
+  getAdminAssessmentPoolMappings,
+  saveAdminAssessmentPoolMappings,
+  reconcileAdminAssessmentPoolMappings,
   startAdminTestRun,
   downloadAdminAssessmentSebConfig,
   type AdminAssessment,
@@ -64,6 +67,8 @@ import {
   type AdminSection,
   type AdminQuestionPool,
   type AdminAssessmentPoolSource,
+  type AdminAssessmentPoolMappingsWorkspace,
+  type AdminAssessmentPoolSectionMapping,
   fetchAdminDrives,
   createAdminDrive,
   archiveAdminDrive,
@@ -214,8 +219,18 @@ export function AdminAssessmentsView({
   const [collegeAssignError, setCollegeAssignError] = useState<string | null>(null);
   const [collegeSearchQuery, setCollegeSearchQuery] = useState('');
 
-  // Reusable Question Pools Linking State (Phase 2.1)
+  // Reusable Question Pools & Per-Assessment Section Mappings (Phase 6/7)
   const [poolSources, setPoolSources] = useState<AdminAssessmentPoolSource[]>([]);
+  const [poolMappingsWorkspace, setPoolMappingsWorkspace] = useState<AdminAssessmentPoolMappingsWorkspace | null>(null);
+  const [draftPoolMappings, setDraftPoolMappings] = useState<AdminAssessmentPoolSectionMapping[]>([]);
+  const [savingPoolMappings, setSavingPoolMappings] = useState(false);
+  const [poolMappingsNotice, setPoolMappingsNotice] = useState<{ text: string; type: 'success' | 'error' | 'warning' } | null>(null);
+  const [wizardPoolMappings, setWizardPoolMappings] = useState<
+    Record<string, { target_section_id: number; is_enabled: boolean; question_quota: string }>
+  >({});
+  const [linkPoolCustomMappings, setLinkPoolCustomMappings] = useState<
+    Record<number, { target_section_id: number; is_enabled: boolean; question_quota: string }>
+  >({});
   const { data: allQuestionPools = [] } = useQuery<AdminQuestionPool[]>({
     queryKey: adminKeys.questionPoolsList({}),
     queryFn: () => getAdminQuestionPools(),
@@ -398,7 +413,7 @@ export function AdminAssessmentsView({
     }
 
     try {
-      const [detail, poolsData] = await Promise.all([
+      const [detail, poolsData, mappingsWs] = await Promise.all([
         queryClient.fetchQuery({
           queryKey: adminKeys.assessmentDetail(assessmentId),
           queryFn: () => getAdminAssessmentDetail(assessmentId),
@@ -409,10 +424,18 @@ export function AdminAssessmentsView({
           queryFn: () => getAdminAssessmentPoolSources(assessmentId),
           staleTime: forceRefresh ? 0 : 45_000,
         }),
+        getAdminAssessmentPoolMappings(assessmentId).catch(() => null),
       ]);
       setAssessmentDetail(detail);
       setSelectedAssessment(detail);
       setPoolSources(poolsData);
+      if (mappingsWs) {
+        setPoolMappingsWorkspace(mappingsWs);
+        setDraftPoolMappings(mappingsWs.mappings || []);
+      } else {
+        setPoolMappingsWorkspace(null);
+        setDraftPoolMappings([]);
+      }
       const colIds = Array.isArray(detail.eligible_colleges)
         ? detail.eligible_colleges.map((c) => c.id)
         : [];
@@ -664,16 +687,24 @@ export function AdminAssessmentsView({
     }
   };
 
-  // Reusable Question Pools Handlers (Phase 2.1)
+  // Reusable Question Pools Handlers (Phase 2.1 & Phase 6/7 Mappings)
   const fetchPoolSourcesForAssessment = async (assessmentId: string, force = false) => {
     try {
       setLoadingPoolSources(true);
-      const data = await queryClient.fetchQuery({
-        queryKey: adminKeys.assessmentPoolSources(assessmentId),
-        queryFn: () => getAdminAssessmentPoolSources(assessmentId),
-        staleTime: force ? 0 : 45_000,
-      });
-      setPoolSources(data);
+      setPoolMappingsNotice(null);
+      const [sourcesData, workspaceData] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: adminKeys.assessmentPoolSources(assessmentId),
+          queryFn: () => getAdminAssessmentPoolSources(assessmentId),
+          staleTime: force ? 0 : 45_000,
+        }),
+        getAdminAssessmentPoolMappings(assessmentId).catch(() => null),
+      ]);
+      setPoolSources(sourcesData);
+      if (workspaceData) {
+        setPoolMappingsWorkspace(workspaceData);
+        setDraftPoolMappings(workspaceData.mappings || []);
+      }
     } catch {
       // ignore
     } finally {
@@ -682,8 +713,23 @@ export function AdminAssessmentsView({
   };
 
   const handleOpenLinkPool = () => {
+    const firstPool = availableQuestionPools[0];
+    const initialMap: Record<number, { target_section_id: number; is_enabled: boolean; question_quota: string }> = {};
+    if (firstPool?.section_breakdown) {
+      firstPool.section_breakdown.forEach((sb) => {
+        const matchedExisting = (assessmentDetail?.sections || []).find(
+          (s) => s.section_id === sb.section_id || s.section_code?.toUpperCase() === sb.section_code.toUpperCase()
+        );
+        initialMap[sb.section_id] = {
+          target_section_id: matchedExisting ? matchedExisting.section_id : sb.section_id,
+          is_enabled: true,
+          question_quota: '',
+        };
+      });
+    }
+    setLinkPoolCustomMappings(initialMap);
     setLinkPoolForm({
-      pool_id: availableQuestionPools[0]?.id || '',
+      pool_id: firstPool?.id || '',
       section_id: '',
       question_count: 5,
       randomize: true,
@@ -698,11 +744,26 @@ export function AdminAssessmentsView({
     try {
       setLinkingPool(true);
       setLinkPoolError('');
+      const selectedPoolObj = availableQuestionPools.find((p) => p.id === linkPoolForm.pool_id);
+      const customMappingsPayload =
+        !linkPoolForm.section_id && selectedPoolObj?.section_breakdown
+          ? selectedPoolObj.section_breakdown.map((sb) => {
+              const entry = linkPoolCustomMappings[sb.section_id];
+              return {
+                source_section_id: sb.section_id,
+                target_section_id: entry?.target_section_id || sb.section_id,
+                is_enabled: entry ? entry.is_enabled : true,
+                question_quota: entry?.question_quota ? Number(entry.question_quota) : null,
+              };
+            })
+          : undefined;
+
       await linkAdminAssessmentPoolSource(assessmentDetail.id, {
         pool_id: linkPoolForm.pool_id,
         section_id: linkPoolForm.section_id ? Number(linkPoolForm.section_id) : undefined,
         question_count: Number(linkPoolForm.question_count) || 1,
         randomize: linkPoolForm.randomize,
+        mappings: customMappingsPayload,
       });
       setShowLinkPoolModal(false);
       const [_, freshDetail] = await Promise.all([
@@ -720,6 +781,70 @@ export function AdminAssessmentsView({
       setLinkPoolError(formatApiError(err, 'Failed to link question pool.'));
     } finally {
       setLinkingPool(false);
+    }
+  };
+
+  const handleSavePoolSectionMappings = async () => {
+    if (!assessmentDetail) return;
+    try {
+      setSavingPoolMappings(true);
+      setPoolMappingsNotice(null);
+      const res = await saveAdminAssessmentPoolMappings(assessmentDetail.id, {
+        mappings: draftPoolMappings.map((m) => ({
+          id: m.id,
+          pool_source_id: m.pool_source_id,
+          source_section_id: m.source_section_id,
+          target_section_id: m.target_section_id,
+          is_enabled: m.is_enabled,
+          question_quota: m.question_quota ?? null,
+        })),
+      });
+      setPoolMappingsWorkspace(res);
+      setDraftPoolMappings(res.mappings || []);
+      const freshDetail = await queryClient.fetchQuery({
+        queryKey: adminKeys.assessmentDetail(assessmentDetail.id),
+        queryFn: () => getAdminAssessmentDetail(assessmentDetail.id),
+        staleTime: 0,
+      });
+      setAssessmentDetail(freshDetail);
+      setSelectedAssessment(freshDetail);
+      patchAssessmentInCaches(freshDetail);
+      setPoolMappingsNotice({ text: 'Section mappings saved and post-mapping availability updated.', type: 'success' });
+    } catch (err: unknown) {
+      setPoolMappingsNotice({ text: formatApiError(err, 'Failed to save section mappings.'), type: 'error' });
+    } finally {
+      setSavingPoolMappings(false);
+    }
+  };
+
+  const handleReconcilePoolMappings = async (confirmDestructive: boolean) => {
+    if (!assessmentDetail) return;
+    try {
+      setSavingPoolMappings(true);
+      setPoolMappingsNotice(null);
+      const res = await reconcileAdminAssessmentPoolMappings(assessmentDetail.id, confirmDestructive);
+      setPoolMappingsWorkspace(res);
+      setDraftPoolMappings(res.mappings || []);
+      const freshDetail = await queryClient.fetchQuery({
+        queryKey: adminKeys.assessmentDetail(assessmentDetail.id),
+        queryFn: () => getAdminAssessmentDetail(assessmentDetail.id),
+        staleTime: 0,
+      });
+      setAssessmentDetail(freshDetail);
+      setSelectedAssessment(freshDetail);
+      patchAssessmentInCaches(freshDetail);
+      setPoolMappingsNotice({ text: 'Linked pool changes reconciled safely without altering historical attempts.', type: 'success' });
+    } catch (err: any) {
+      if (err?.response?.status === 409 && err?.response?.data?.reconciliation) {
+        setPoolMappingsNotice({
+          text: err.response.data.detail || 'Confirm destructive reconciliation to update removed source groups.',
+          type: 'warning',
+        });
+      } else {
+        setPoolMappingsNotice({ text: formatApiError(err, 'Failed to reconcile pool changes.'), type: 'error' });
+      }
+    } finally {
+      setSavingPoolMappings(false);
     }
   };
 
@@ -1035,14 +1160,26 @@ export function AdminAssessmentsView({
         });
       }
 
-      // Link any selected pools if provided
+      // Link any selected pools with per-assessment section mappings if configured
       if (created?.id && createForm.selected_pool_ids && createForm.selected_pool_ids.length > 0) {
         for (const poolId of createForm.selected_pool_ids) {
           try {
+            const poolObj = availableQuestionPools.find((p) => p.id === poolId);
+            const mappingsPayload = poolObj?.section_breakdown?.map((sb) => {
+              const key = `${poolId}::${sb.section_id}`;
+              const cfg = wizardPoolMappings[key];
+              return {
+                source_section_id: sb.section_id,
+                target_section_id: cfg?.target_section_id || sb.section_id,
+                is_enabled: cfg ? cfg.is_enabled : true,
+                question_quota: cfg?.question_quota ? Number(cfg.question_quota) : null,
+              };
+            });
             await linkAdminAssessmentPoolSource(created.id, {
               pool_id: poolId,
               question_count: 5,
               randomize: true,
+              mappings: mappingsPayload,
             });
           } catch (e) {
             console.warn('Failed linking pool during creation:', e);
@@ -1484,6 +1621,287 @@ export function AdminAssessmentsView({
     setWizardCreatedDriveIds([]);
     setIsCreatingWizard(false);
     setSearchParams({ tab: 'assessments' });
+  };
+
+  const renderPoolSectionMappingMatrix = (canEdit: boolean) => {
+    if (!assessmentDetail || !poolSources.length) return null;
+    const workspace = poolMappingsWorkspace;
+    const recon = workspace?.reconciliation;
+    const hasAddedGroups = (recon?.added_groups?.length || 0) > 0;
+    const hasRemovedGroups = (recon?.removed_groups?.length || 0) > 0;
+    const targetOptions = Array.from(
+      new Map(
+        [
+          ...(assessmentDetail.sections || []).map((s) => ({
+            id: s.section_id,
+            name: s.section_name || s.section_code || `Section ${s.section_id}`,
+            code: s.section_code || '',
+            inAssessment: true,
+          })),
+          ...availableSections.map((s) => ({
+            id: s.id,
+            name: s.name,
+            code: s.code,
+            inAssessment: (assessmentDetail.sections || []).some((es) => es.section_id === s.id),
+          })),
+        ].map((opt) => [opt.id, opt])
+      ).values()
+    );
+
+    return (
+      <div
+        data-testid="pool-section-mappings-panel"
+        style={{
+          marginTop: '14px',
+          padding: '14px',
+          borderRadius: '10px',
+          backgroundColor: '#F8FAFC',
+          border: '1px solid #CBD5E1',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+          <div>
+            <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0B2E6F' }}>
+              Pool Source -&gt; Target Section Mapping
+            </div>
+            <div style={{ fontSize: '11.5px', color: '#64748B', marginTop: '2px' }}>
+              Map each pool's canonical section groups independently into target assessment sections without altering questions in the Question Pool.
+            </div>
+          </div>
+          {canEdit && (
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setInlineSectionTarget('edit');
+                  setInlineSectionError('');
+                  setShowInlineSectionModal(true);
+                }}
+                style={{
+                  padding: '5px 10px',
+                  backgroundColor: '#EEF2FF',
+                  color: '#3730A3',
+                  border: '1px solid #C7D2FE',
+                  borderRadius: '6px',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                + Define New Section
+              </button>
+              <button
+                type="button"
+                data-testid="save-pool-mappings-btn"
+                disabled={savingPoolMappings || workspace?.is_locked_by_attempts}
+                onClick={handleSavePoolSectionMappings}
+                style={{
+                  padding: '6px 14px',
+                  backgroundColor: savingPoolMappings || workspace?.is_locked_by_attempts ? '#94A3B8' : '#1455B8',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: savingPoolMappings || workspace?.is_locked_by_attempts ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {savingPoolMappings ? 'Saving...' : 'Save Section Mappings'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {poolMappingsNotice && (
+          <div
+            style={{
+              padding: '8px 12px',
+              borderRadius: '7px',
+              marginBottom: '10px',
+              fontSize: '12px',
+              fontWeight: 600,
+              backgroundColor:
+                poolMappingsNotice.type === 'error'
+                  ? '#FEF2F2'
+                  : poolMappingsNotice.type === 'warning'
+                  ? '#FFFBEB'
+                  : '#ECFDF5',
+              border: `1px solid ${
+                poolMappingsNotice.type === 'error'
+                  ? '#FECACA'
+                  : poolMappingsNotice.type === 'warning'
+                  ? '#FCD34D'
+                  : '#A7F3D0'
+              }`,
+              color:
+                poolMappingsNotice.type === 'error'
+                  ? '#991B1B'
+                  : poolMappingsNotice.type === 'warning'
+                  ? '#92400E'
+                  : '#065F46',
+            }}
+          >
+            {poolMappingsNotice.text}
+          </div>
+        )}
+
+        {(hasAddedGroups || hasRemovedGroups) && (
+          <div
+            data-testid="pool-reconciliation-alert"
+            style={{
+              padding: '10px 12px',
+              borderRadius: '8px',
+              marginBottom: '10px',
+              backgroundColor: '#FFFBEB',
+              border: '1px solid #F59E0B',
+              color: '#92400E',
+              fontSize: '12px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '10px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <strong>Linked Pool Changes Detected:</strong>{' '}
+              {hasAddedGroups ? `${recon?.added_groups.length} new source section group(s) found. ` : ''}
+              {hasRemovedGroups ? `${recon?.removed_groups.length} mapped group(s) no longer have active questions. ` : ''}
+              Review carefully — existing section allocations and historical attempts are preserved.
+            </div>
+            {canEdit && (
+              <button
+                type="button"
+                disabled={savingPoolMappings}
+                onClick={() => handleReconcilePoolMappings(true)}
+                style={{
+                  padding: '5px 12px',
+                  backgroundColor: '#D97706',
+                  color: '#FFFFFF',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Reconcile Pool Changes
+              </button>
+            )}
+          </div>
+        )}
+
+        {draftPoolMappings.length === 0 ? (
+          <div style={{ fontSize: '12px', color: '#64748B', padding: '10px 0' }}>
+            No source section groups discovered in the linked pools yet.
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', textAlign: 'left', backgroundColor: '#FFFFFF', borderRadius: '8px', overflow: 'hidden' }}>
+              <thead>
+                <tr style={{ backgroundColor: '#F1F5F9', borderBottom: '1px solid #E2E8F0' }}>
+                  <th style={{ padding: '8px 10px', fontWeight: 700, color: '#475569' }}>Pool</th>
+                  <th style={{ padding: '8px 10px', fontWeight: 700, color: '#475569' }}>Source Group</th>
+                  <th style={{ padding: '8px 10px', fontWeight: 700, color: '#475569' }}>Available</th>
+                  <th style={{ padding: '8px 10px', fontWeight: 700, color: '#475569' }}>Target Assessment Section</th>
+                  <th style={{ padding: '8px 10px', fontWeight: 700, color: '#475569' }}>Group Quota</th>
+                  <th style={{ padding: '8px 10px', fontWeight: 700, color: '#475569', textAlign: 'center' }}>Active</th>
+                </tr>
+              </thead>
+              <tbody>
+                {draftPoolMappings.map((m, idx) => (
+                  <tr key={m.id || `${m.pool_source_id}-${m.source_section_id}`} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                    <td style={{ padding: '8px 10px' }}>
+                      <div style={{ fontWeight: 700, color: '#0F172A' }}>{m.pool_name}</div>
+                      <span style={{ fontFamily: 'monospace', fontSize: '10.5px', color: '#64748B' }}>{m.pool_code}</span>
+                    </td>
+                    <td style={{ padding: '8px 10px' }}>
+                      <span style={{ backgroundColor: '#EFF6FF', color: '#1D4ED8', padding: '2px 7px', borderRadius: '4px', fontWeight: 700, fontSize: '11px' }}>
+                        {m.source_section_name} ({m.source_section_code})
+                      </span>
+                    </td>
+                    <td style={{ padding: '8px 10px', fontWeight: 700, color: m.available_count > 0 ? '#0B2E6F' : '#DC2626' }}>
+                      {m.available_count} Qs
+                    </td>
+                    <td style={{ padding: '8px 10px' }}>
+                      <select
+                        disabled={!canEdit || workspace?.is_locked_by_attempts}
+                        value={m.target_section_id}
+                        onChange={(e) => {
+                          const targetId = Number(e.target.value);
+                          const matchOpt = targetOptions.find((o) => o.id === targetId);
+                          setDraftPoolMappings((prev) =>
+                            prev.map((row, i) =>
+                              i === idx
+                                ? {
+                                    ...row,
+                                    target_section_id: targetId,
+                                    target_section_name: matchOpt?.name || row.target_section_name,
+                                    target_section_code: matchOpt?.code || row.target_section_code,
+                                  }
+                                : row
+                            )
+                          );
+                        }}
+                        style={{
+                          padding: '5px 8px',
+                          borderRadius: '6px',
+                          border: '1px solid #CBD5E1',
+                          fontSize: '12px',
+                          backgroundColor: !canEdit ? '#F1F5F9' : '#FFFFFF',
+                        }}
+                      >
+                        {targetOptions.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.name} ({opt.code}){opt.inAssessment ? ' ★' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td style={{ padding: '8px 10px' }}>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Auto"
+                        disabled={!canEdit || workspace?.is_locked_by_attempts}
+                        value={m.question_quota ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const nextVal = raw === '' ? null : Math.max(0, parseInt(raw, 10) || 0);
+                          setDraftPoolMappings((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, question_quota: nextVal || null } : row))
+                          );
+                        }}
+                        style={{
+                          width: '72px',
+                          padding: '4px 7px',
+                          borderRadius: '5px',
+                          border: '1px solid #CBD5E1',
+                          fontSize: '12px',
+                        }}
+                      />
+                    </td>
+                    <td style={{ padding: '8px 10px', textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        disabled={!canEdit || workspace?.is_locked_by_attempts}
+                        checked={m.is_enabled}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setDraftPoolMappings((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, is_enabled: checked } : row))
+                          );
+                        }}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
   };
 
   const renderInlineDriveModal = () => {
@@ -2366,10 +2784,126 @@ export function AdminAssessmentsView({
                                 {pool.question_type || (pool.is_mixed ? 'MIXED' : 'UNSET')}
                               </span>
                               <span style={{ color: '#64748B', marginLeft: '4px' }}>({pool.questions_count ?? 0} Qs)</span>
+                              {Array.isArray(pool.section_breakdown) && pool.section_breakdown.length > 0 && (
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
+                                  {pool.section_breakdown.map((sb) => (
+                                    <span
+                                      key={sb.section_id}
+                                      style={{
+                                        fontSize: '10px',
+                                        fontWeight: 700,
+                                        padding: '1px 5px',
+                                        borderRadius: '4px',
+                                        backgroundColor: '#EFF6FF',
+                                        color: '#1D4ED8',
+                                      }}
+                                    >
+                                      {sb.section_name}: {sb.question_count}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </label>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {createForm.selected_pool_ids.length > 0 && (
+                    <div
+                      data-testid="wizard-pool-mapping-table"
+                      style={{
+                        marginTop: '14px',
+                        paddingTop: '12px',
+                        borderTop: '1px solid #CBD5E1',
+                      }}
+                    >
+                      <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0B2E6F', marginBottom: '6px' }}>
+                        Source Section -&gt; Assessment Section Mapping
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#64748B', marginBottom: '8px' }}>
+                        Choose which assessment section each inherited pool group contributes to. Overlapping pools are automatically deduplicated.
+                      </div>
+                      <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', backgroundColor: '#FFFFFF', borderRadius: '8px' }}>
+                          <thead>
+                            <tr style={{ backgroundColor: '#F1F5F9', borderBottom: '1px solid #E2E8F0' }}>
+                              <th style={{ padding: '7px 10px', textAlign: 'left', color: '#475569' }}>Pool</th>
+                              <th style={{ padding: '7px 10px', textAlign: 'left', color: '#475569' }}>Source Group</th>
+                              <th style={{ padding: '7px 10px', textAlign: 'left', color: '#475569' }}>Available</th>
+                              <th style={{ padding: '7px 10px', textAlign: 'left', color: '#475569' }}>Target Assessment Section</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {createForm.selected_pool_ids.flatMap((poolId) => {
+                              const poolObj = availableQuestionPools.find((p) => p.id === poolId);
+                              if (!poolObj || !poolObj.section_breakdown?.length) return [];
+                              return poolObj.section_breakdown.map((sb) => {
+                                const key = `${poolId}::${sb.section_id}`;
+                                const currentTarget = wizardPoolMappings[key]?.target_section_id ?? sb.section_id;
+                                const wizardTargetOpts = Array.from(
+                                  new Map(
+                                    [
+                                      ...createSections.map((cs) => ({ id: cs.section_id, name: cs.name, code: cs.code })),
+                                      ...availableSections.map((as) => ({ id: as.id, name: as.name, code: as.code })),
+                                    ].map((opt) => [opt.id, opt])
+                                  ).values()
+                                );
+                                return (
+                                  <tr key={key} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                                    <td style={{ padding: '7px 10px', fontWeight: 700, color: '#0F172A' }}>{poolObj.name}</td>
+                                    <td style={{ padding: '7px 10px' }}>
+                                      <span style={{ backgroundColor: '#EFF6FF', color: '#1D4ED8', padding: '2px 6px', borderRadius: '4px', fontWeight: 700, fontSize: '11px' }}>
+                                        {sb.section_name} ({sb.section_code})
+                                      </span>
+                                    </td>
+                                    <td style={{ padding: '7px 10px', fontWeight: 700, color: '#0B2E6F' }}>{sb.question_count} Qs</td>
+                                    <td style={{ padding: '7px 10px' }}>
+                                      <select
+                                        value={currentTarget}
+                                        onChange={(e) => {
+                                          const targetId = Number(e.target.value);
+                                          setWizardPoolMappings((prev) => ({
+                                            ...prev,
+                                            [key]: {
+                                              target_section_id: targetId,
+                                              is_enabled: true,
+                                              question_quota: prev[key]?.question_quota || '',
+                                            },
+                                          }));
+                                          if (!createSections.some((cs) => cs.section_id === targetId)) {
+                                            const secMeta = availableSections.find((s) => s.id === targetId);
+                                            if (secMeta) {
+                                              setCreateSections((prev) => [
+                                                ...prev,
+                                                {
+                                                  section_id: secMeta.id,
+                                                  name: secMeta.name,
+                                                  code: secMeta.code,
+                                                  question_count: Math.min(5, sb.question_count || 5),
+                                                  marks_per_question: poolObj.question_type === 'CODING' ? 10 : 1,
+                                                },
+                                              ]);
+                                            }
+                                          }
+                                        }}
+                                        style={{ padding: '4px 8px', borderRadius: '5px', border: '1px solid #CBD5E1', fontSize: '12px', backgroundColor: '#FFFFFF' }}
+                                      >
+                                        {wizardTargetOpts.map((opt) => (
+                                          <option key={opt.id} value={opt.id}>
+                                            {opt.name} ({opt.code})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </td>
+                                  </tr>
+                                );
+                              });
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -5519,6 +6053,11 @@ export function AdminAssessmentsView({
                           </table>
                         </div>
                       )}
+                      {renderPoolSectionMappingMatrix(
+                        assessmentDetail.status === 'DRAFT' ||
+                          assessmentDetail.status === 'SCHEDULED' ||
+                          (assessmentDetail.status === 'OPEN' && Number(assessmentDetail.attempts_count || 0) === 0)
+                      )}
                     </div>
 
                     {/* Section Questions & Question Pool Management (Phase 2.1) */}
@@ -5950,6 +6489,7 @@ export function AdminAssessmentsView({
                             </table>
                           </div>
                         )}
+                        {renderPoolSectionMappingMatrix(canEdit)}
                       </div>
 
                       {/* Curriculum Sections & Sufficiency Breakdown */}
@@ -6513,7 +7053,23 @@ export function AdminAssessmentsView({
                   <select
                     required
                     value={linkPoolForm.pool_id}
-                    onChange={(e) => setLinkPoolForm({ ...linkPoolForm, pool_id: e.target.value })}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      setLinkPoolForm({ ...linkPoolForm, pool_id: pid });
+                      const chosenPool = availableQuestionPools.find((p) => p.id === pid);
+                      const nextMap: Record<number, { target_section_id: number; is_enabled: boolean; question_quota: string }> = {};
+                      (chosenPool?.section_breakdown || []).forEach((sb) => {
+                        const existingMatch = (assessmentDetail.sections || []).find(
+                          (s) => s.section_id === sb.section_id || s.section_code?.toUpperCase() === sb.section_code.toUpperCase()
+                        );
+                        nextMap[sb.section_id] = {
+                          target_section_id: existingMatch ? existingMatch.section_id : sb.section_id,
+                          is_enabled: true,
+                          question_quota: '',
+                        };
+                      });
+                      setLinkPoolCustomMappings(nextMap);
+                    }}
                     style={{
                       width: '100%',
                       padding: '8px 12px',
@@ -6533,6 +7089,65 @@ export function AdminAssessmentsView({
                   </select>
                 )}
               </div>
+
+              {(() => {
+                const selectedPool = availableQuestionPools.find((p) => p.id === linkPoolForm.pool_id);
+                if (!selectedPool || !selectedPool.section_breakdown?.length) return null;
+                const linkTargetOpts = Array.from(
+                  new Map(
+                    [
+                      ...(assessmentDetail.sections || []).map((s) => ({
+                        id: s.section_id,
+                        name: s.section_name || s.section_code || `Section ${s.section_id}`,
+                        code: s.section_code || '',
+                      })),
+                      ...availableSections.map((s) => ({ id: s.id, name: s.name, code: s.code })),
+                    ].map((opt) => [opt.id, opt])
+                  ).values()
+                );
+                return (
+                  <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '10px 12px' }}>
+                    <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#0B2E6F', marginBottom: '6px' }}>
+                      Pool Section Groups ({selectedPool.section_breakdown.length}) — Target Mapping Preview
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {selectedPool.section_breakdown.map((sb) => {
+                        const rowCfg = linkPoolCustomMappings[sb.section_id] || {
+                          target_section_id: sb.section_id,
+                          is_enabled: true,
+                          question_quota: '',
+                        };
+                        return (
+                          <div key={sb.section_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '12px' }}>
+                            <span style={{ fontWeight: 600, color: '#334155' }}>
+                              {sb.section_name} ({sb.question_count} Qs)
+                            </span>
+                            <span style={{ color: '#94A3B8' }}>-&gt;</span>
+                            <select
+                              disabled={Boolean(linkPoolForm.section_id)}
+                              value={rowCfg.target_section_id}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                setLinkPoolCustomMappings((prev) => ({
+                                  ...prev,
+                                  [sb.section_id]: { ...rowCfg, target_section_id: val },
+                                }));
+                              }}
+                              style={{ padding: '4px 8px', borderRadius: '5px', border: '1px solid #CBD5E1', fontSize: '12px', backgroundColor: '#FFFFFF' }}
+                            >
+                              {linkTargetOpts.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.name} ({opt.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>

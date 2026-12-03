@@ -21,17 +21,20 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [stateFilter, setStateFilter] = useState('');
+  const [evalFilter, setEvalFilter] = useState('');
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
 
   const { data: attempts = [], isLoading: loading, refetch } = useQuery<AdminLiveAttempt[]>({
     queryKey: adminKeys.liveAttemptsList({
       state: stateFilter || undefined,
       search: debouncedSearch || undefined,
+      coding_eval_status: evalFilter || undefined,
     }),
     queryFn: () =>
       getAdminLiveAttempts({
         state: stateFilter || undefined,
         search: debouncedSearch || undefined,
+        coding_eval_status: evalFilter || undefined,
       }),
     placeholderData: keepPreviousData,
     staleTime: 8_000,
@@ -82,12 +85,44 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
   };
 
   const activeCount = attempts.filter((a) => a.state === 'IN_PROGRESS').length;
-  const submittedCount = attempts.filter((a) => a.state === 'SUBMITTED').length;
+  const submittedCount = attempts.filter(
+    (a) => a.state === 'SUBMITTED' || a.state === 'COMPLETED_PENDING_MANUAL_EVALUATION'
+  ).length;
+  const autoEvaluatedCount = attempts.filter((a) => a.coding_eval_status === 'AUTO_EVALUATED').length;
+  const manualPendingCount = attempts.filter(
+    (a) => a.is_manual_evaluation_pending === true || a.coding_eval_status === 'MANUAL_REVIEW_REQUIRED'
+  ).length;
   const flaggedCount = attempts.filter((a) => a.is_flagged).length;
-  const totalAnomalies = attempts.reduce(
-    (sum, a) => sum + (Number(a.tab_switch_count) || 0) + (Number(a.fullscreen_exit_count) || 0),
-    0
-  );
+
+  const getAttemptStateLabel = (state: string) => {
+    if (state === 'SUBMITTED') return 'Submitted';
+    if (state === 'COMPLETED_PENDING_MANUAL_EVALUATION') return 'Submitted (Pending Review)';
+    if (state === 'IN_PROGRESS') return 'In Progress';
+    if (state === 'TIMED_OUT') return 'Timed Out';
+    if (state === 'FLAGGED_FOR_REVIEW') return 'Flagged';
+    if (state === 'CREATED') return 'Created';
+    return state;
+  };
+
+  const getCodingEvalBadge = (att: AdminLiveAttempt) => {
+    const statusKey = att.coding_eval_status || 'NONE';
+    if (statusKey === 'IN_PROGRESS') {
+      return { status: 'EVALUATION_IN_PROGRESS', label: 'Evaluation in progress' };
+    }
+    if (statusKey === 'AUTO_EVALUATED') {
+      return { status: 'AUTO_EVALUATED', label: 'Automatically evaluated' };
+    }
+    if (statusKey === 'EVALUATION_FAILED') {
+      return { status: 'EVALUATION_FAILED', label: 'Evaluation failed' };
+    }
+    if (statusKey === 'MANUAL_REVIEW_REQUIRED') {
+      return { status: 'MANUAL_REVIEW_REQUIRED', label: 'Manual review required' };
+    }
+    if (statusKey === 'FINALIZED') {
+      return { status: 'FINALIZED', label: 'Finalized' };
+    }
+    return null;
+  };
 
   return (
     <PageContainer>
@@ -127,8 +162,9 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
         <OdometerCard label="Tracked Sessions" value={attempts.length} subtitle="Loaded attempts" />
         <OdometerCard label="In Progress" value={activeCount} subtitle="Live active now" accent="blue" />
         <OdometerCard label="Submitted" value={submittedCount} subtitle="Completed sessions" accent="green" />
+        <OdometerCard label="Auto-Evaluated" value={autoEvaluatedCount} subtitle="Coding auto-graded" accent="green" />
+        <OdometerCard label="Manual Review" value={manualPendingCount} subtitle="Awaiting review" accent="amber" />
         <OdometerCard label="Flagged" value={flaggedCount} subtitle="Integrity alerts" accent="red" />
-        <OdometerCard label="Tab / FS Events" value={totalAnomalies} subtitle="Focus anomalies" accent="amber" />
       </div>
 
       {/* Search & Status Filter */}
@@ -137,27 +173,54 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
         onSearchChange={setSearch}
         searchPlaceholder="Search candidate, roll number, or college..."
         filters={
-          <select
-            value={stateFilter}
-            onChange={(e) => setStateFilter(e.target.value)}
-            style={{
-              backgroundColor: tokens.inputBg,
-              border: `1px solid ${tokens.border}`,
-              borderRadius: '8px',
-              padding: '8px 14px',
-              fontSize: '13px',
-              fontWeight: 500,
-              color: tokens.textPrimary,
-              outline: 'none',
-              cursor: 'pointer',
-            }}
-          >
-            <option value="">All Statuses</option>
-            <option value="IN_PROGRESS">In Progress</option>
-            <option value="SUBMITTED">Submitted</option>
-            <option value="TIMED_OUT">Timed Out</option>
-            <option value="FLAGGED_FOR_REVIEW">Flagged</option>
-          </select>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <select
+              value={stateFilter}
+              onChange={(e) => setStateFilter(e.target.value)}
+              style={{
+                backgroundColor: tokens.inputBg,
+                border: `1px solid ${tokens.border}`,
+                borderRadius: '8px',
+                padding: '8px 14px',
+                fontSize: '13px',
+                fontWeight: 500,
+                color: tokens.textPrimary,
+                outline: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              <option value="">All Attempt States</option>
+              <option value="IN_PROGRESS">In Progress</option>
+              <option value="SUBMITTED">Submitted</option>
+              <option value="COMPLETED_PENDING_MANUAL_EVALUATION">Submitted (Pending Review)</option>
+              <option value="TIMED_OUT">Timed Out</option>
+              <option value="FLAGGED_FOR_REVIEW">Flagged</option>
+            </select>
+
+            <select
+              value={evalFilter}
+              onChange={(e) => setEvalFilter(e.target.value)}
+              aria-label="Filter by coding evaluation status"
+              style={{
+                backgroundColor: tokens.inputBg,
+                border: `1px solid ${tokens.border}`,
+                borderRadius: '8px',
+                padding: '8px 14px',
+                fontSize: '13px',
+                fontWeight: 500,
+                color: tokens.textPrimary,
+                outline: 'none',
+                cursor: 'pointer',
+              }}
+            >
+              <option value="">All Coding Evaluations</option>
+              <option value="IN_PROGRESS">Evaluation In Progress</option>
+              <option value="AUTO_EVALUATED">Automatically Evaluated</option>
+              <option value="EVALUATION_FAILED">Evaluation Failed</option>
+              <option value="MANUAL_REVIEW_REQUIRED">Manual Review Required</option>
+              <option value="FINALIZED">Finalized</option>
+            </select>
+          </div>
         }
       />
 
@@ -169,12 +232,12 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
           overflowX: 'auto',
         }}
       >
-        <div style={{ minWidth: '880px' }}>
+        <div style={{ minWidth: '980px' }}>
           {/* Table Header Row */}
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: '40px 2.2fr 1.1fr 1.1fr 0.9fr 0.9fr 1.1fr',
+              gridTemplateColumns: '40px 2fr 1.15fr 1.35fr 1fr 0.85fr 0.85fr 1fr',
               padding: '12px 18px',
               backgroundColor: tokens.surfaceElevated,
               borderBottom: `1px solid ${tokens.border}`,
@@ -195,7 +258,8 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
               />
             </div>
             <div>Candidate</div>
-            <div>Status</div>
+            <div>Attempt Status</div>
+            <div>Code Evaluation</div>
             <div>Time Remaining</div>
             <div style={{ textAlign: 'center' }}>Tab Switches</div>
             <div style={{ textAlign: 'center' }}>Fullscreen Exits</div>
@@ -233,7 +297,7 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
                     <div
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: '40px 2.2fr 1.1fr 1.1fr 0.9fr 0.9fr 1.1fr',
+                        gridTemplateColumns: '40px 2fr 1.15fr 1.35fr 1fr 0.85fr 0.85fr 1fr',
                         alignItems: 'center',
                         marginBottom: '12px',
                       }}
@@ -262,13 +326,40 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
                       <div>
                         <StatusBadge
                           status={att.state}
-                          label={att.state === 'SUBMITTED' ? 'Submitted' : att.state === 'IN_PROGRESS' ? 'In Progress' : att.state === 'TIMED_OUT' ? 'Timed Out' : 'Flagged'}
+                          label={getAttemptStateLabel(att.state)}
                           size="sm"
                         />
                       </div>
 
+                      <div data-testid="live-attempt-coding-eval">
+                        {(() => {
+                          const evalBadge = getCodingEvalBadge(att);
+                          if (!evalBadge) {
+                            return (
+                              <span style={{ fontSize: '12px', color: tokens.textMuted }}>
+                                {att.delivery_mode === 'CODING' ? 'Awaiting Code' : '—'}
+                              </span>
+                            );
+                          }
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', alignItems: 'flex-start' }}>
+                              <StatusBadge
+                                status={evalBadge.status}
+                                label={evalBadge.label}
+                                size="sm"
+                              />
+                              {(att.coding_submissions_count || 0) > 0 && (
+                                <span style={{ fontSize: '11px', color: tokens.textMuted }}>
+                                  {att.coding_submissions_count} coding {att.coding_submissions_count === 1 ? 'problem' : 'problems'}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
+
                       <div className="csl-tabular" style={{ fontSize: '13px', fontWeight: 600, color: tokens.textPrimary, fontFamily: tokens.monoFamily }}>
-                        {att.state === 'SUBMITTED' || att.state === 'TIMED_OUT' ? (
+                        {att.state === 'SUBMITTED' || att.state === 'TIMED_OUT' || att.state === 'COMPLETED_PENDING_MANUAL_EVALUATION' ? (
                           <span style={{ color: tokens.textMuted, fontFamily: tokens.fontFamily }}>Session Finished</span>
                         ) : (
                           formatSeconds(att.remaining_seconds)

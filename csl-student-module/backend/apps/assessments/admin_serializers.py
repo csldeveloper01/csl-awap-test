@@ -338,30 +338,14 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
                 allocs = sorted(obj.section_allocations.all(), key=lambda a: (a.order, a.id))
             else:
                 allocs = list(obj.section_allocations.select_related("section").order_by("order", "id"))
-            if allocs and ("questions" in prefetched and "pool_sources" in prefetched):
-                available_questions = self._get_cached_explicit_questions(obj)
+            if allocs:
+                from .section_inheritance_service import get_section_question_count_for_assessment
                 for alloc in allocs:
                     sec = alloc.section
                     if not sec:
                         alloc._cached_available_questions_count = 0
                         continue
-                    sec_code = (sec.code or "").strip().lower()
-                    sec_name = (sec.name or "").strip().lower()
-                    cnt = 0
-                    for q in available_questions:
-                        q_stype = (q.section_type or "").strip().lower()
-                        q_sec = getattr(q, "section", None)
-                        q_sec_code = (q_sec.code or "").strip().lower() if q_sec else ""
-                        q_sec_name = (q_sec.name or "").strip().lower() if q_sec else ""
-                        if (
-                            q.section_id == sec.id
-                            or q_stype == sec_code
-                            or q_stype == sec_name
-                            or q_sec_code == sec_code
-                            or q_sec_name == sec_name
-                        ):
-                            cnt += 1
-                    alloc._cached_available_questions_count = cnt
+                    alloc._cached_available_questions_count = get_section_question_count_for_assessment(obj, sec)
             return AdminAssessmentSectionAllocationSerializer(allocs, many=True).data
         except Exception:
             return []
@@ -434,24 +418,12 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
             else:
                 allocs = list(obj.section_allocations.select_related("section").all())
             if allocs:
+                from .section_inheritance_service import get_section_question_count_for_assessment
                 for alloc in allocs:
                     sec = alloc.section
-                    sec_code = (sec.code or "").strip().lower()
-                    sec_name = (sec.name or "").strip().lower()
-                    cnt = 0
-                    for q in available_questions:
-                        q_stype = (q.section_type or "").strip().lower()
-                        q_sec = getattr(q, "section", None)
-                        q_sec_code = (q_sec.code or "").strip().lower() if q_sec else ""
-                        q_sec_name = (q_sec.name or "").strip().lower() if q_sec else ""
-                        if (
-                            q.section_id == sec.id
-                            or q_stype == sec_code
-                            or q_stype == sec_name
-                            or q_sec_code == sec_code
-                            or q_sec_name == sec_name
-                        ):
-                            cnt += 1
+                    if not sec:
+                        return False
+                    cnt = get_section_question_count_for_assessment(obj, sec)
                     if cnt < alloc.question_count:
                         return False
                 return True
@@ -738,16 +710,8 @@ class AdminAssessmentCreateUpdateSerializer(serializers.ModelSerializer):
 
                     # Check question availability if assessment is or is becoming READY/OPEN
                     if target_status in [Assessment.Status.READY, Assessment.Status.OPEN]:
-                        sec_filter = (
-                            Q(section=section_obj)
-                            | Q(section_type__iexact=section_obj.code)
-                            | Q(section_type__iexact=section_obj.name)
-                            | Q(section__code__iexact=section_obj.code)
-                            | Q(section__name__iexact=section_obj.name)
-                        )
-                        from .services import get_assessment_available_questions_qs
-                        avail_qs = get_assessment_available_questions_qs(self.instance) if self.instance else QuestionBank.objects.none()
-                        avail = avail_qs.filter(sec_filter).distinct().count()
+                        from .section_inheritance_service import get_section_question_count_for_assessment
+                        avail = get_section_question_count_for_assessment(self.instance, section_obj) if self.instance else 0
                         if avail < q_count:
                             errors["sections"] = (
                                 f"Insufficient questions for section '{section_obj.name}'. "
@@ -773,19 +737,10 @@ class AdminAssessmentCreateUpdateSerializer(serializers.ModelSerializer):
                     data["total_marks"] = alloc_total
 
                 if target_status in [Assessment.Status.READY, Assessment.Status.OPEN]:
-                    from django.db.models import Q
+                    from .section_inheritance_service import get_section_question_count_for_assessment
                     for alloc in allocs:
                         sec = alloc.section
-                        sec_filter = (
-                            Q(section=sec)
-                            | Q(section_type__iexact=sec.code)
-                            | Q(section_type__iexact=sec.name)
-                            | Q(section__code__iexact=sec.code)
-                            | Q(section__name__iexact=sec.name)
-                        )
-                        from .services import get_assessment_available_questions_qs
-                        avail_qs = get_assessment_available_questions_qs(self.instance)
-                        avail = avail_qs.filter(sec_filter).distinct().count()
+                        avail = get_section_question_count_for_assessment(self.instance, sec)
                         if avail < alloc.question_count:
                             errors["sections"] = (
                                 f"Insufficient questions for section '{sec.name}'. "
@@ -1667,6 +1622,11 @@ class AdminLiveAttemptSerializer(serializers.ModelSerializer):
             "total_score",
             "delivery_mode",
             "is_manual_evaluation_pending",
+            "coding_eval_status",
+            "coding_submissions_count",
+            "auto_evaluated_count",
+            "manual_pending_count",
+            "failed_eval_count",
             "is_connected",
             "is_stale_heartbeat",
             "last_heartbeat",
@@ -1677,21 +1637,41 @@ class AdminLiveAttemptSerializer(serializers.ModelSerializer):
 
     delivery_mode = serializers.SerializerMethodField()
     is_manual_evaluation_pending = serializers.SerializerMethodField()
+    coding_eval_status = serializers.SerializerMethodField()
+    coding_submissions_count = serializers.SerializerMethodField()
+    auto_evaluated_count = serializers.SerializerMethodField()
+    manual_pending_count = serializers.SerializerMethodField()
+    failed_eval_count = serializers.SerializerMethodField()
+
+    def _eval_summary(self, obj):
+        cache_attr = "_cached_coding_eval_summary"
+        summary = getattr(obj, cache_attr, None)
+        if summary is None:
+            from .services import get_attempt_coding_evaluation_summary
+            summary = get_attempt_coding_evaluation_summary(obj)
+            setattr(obj, cache_attr, summary)
+        return summary
 
     def get_delivery_mode(self, obj):
         return obj.assessment.delivery_mode if obj.assessment else "MCQ"
 
     def get_is_manual_evaluation_pending(self, obj):
-        if obj.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION:
-            return True
-        if hasattr(obj, "annotated_pending_code_eval"):
-            return bool(obj.annotated_pending_code_eval)
-        return obj.code_submissions.filter(
-            review_status__in=[
-                CodeSubmission.ReviewStatus.PENDING_REVIEW,
-                CodeSubmission.ReviewStatus.UNDER_REVIEW,
-            ]
-        ).exists()
+        return self._eval_summary(obj)["is_manual_evaluation_pending"]
+
+    def get_coding_eval_status(self, obj):
+        return self._eval_summary(obj)["coding_eval_status"]
+
+    def get_coding_submissions_count(self, obj):
+        return self._eval_summary(obj)["coding_submissions_count"]
+
+    def get_auto_evaluated_count(self, obj):
+        return self._eval_summary(obj)["auto_evaluated_count"]
+
+    def get_manual_pending_count(self, obj):
+        return self._eval_summary(obj)["manual_pending_count"]
+
+    def get_failed_eval_count(self, obj):
+        return self._eval_summary(obj)["failed_eval_count"]
 
     def get_assessment_title(self, obj):
         if obj.assessment:
@@ -1714,8 +1694,15 @@ class AdminLiveAttemptSerializer(serializers.ModelSerializer):
             return obj.annotated_answered_count
         prefetched = getattr(obj, "_prefetched_objects_cache", {})
         if "question_snapshots" in prefetched:
-            return sum(1 for s in obj.question_snapshots.all() if (s.selected_option or "") != "")
-        return obj.question_snapshots.exclude(selected_option="").count()
+            return sum(
+                1
+                for s in obj.question_snapshots.all()
+                if (s.selected_option or "") != "" or (bool(s.programming_data) and s.answered_at is not None)
+            )
+        from django.db.models import Q
+        return obj.question_snapshots.filter(
+            ~Q(selected_option="") | (Q(programming_data__isnull=False) & Q(answered_at__isnull=False))
+        ).count()
     def get_code_submissions(self, obj):
         submissions = obj.code_submissions.select_related("programming_question__question").prefetch_related("test_results__test_case").all()
         return [
@@ -1782,16 +1769,23 @@ class AdminLiveAttemptSerializer(serializers.ModelSerializer):
 
 
 class AdminQuestionSnapshotReviewSerializer(serializers.ModelSerializer):
+    question_id = serializers.IntegerField(read_only=True)
+    question_type = serializers.SerializerMethodField()
     category = serializers.CharField(source="question.category", read_only=True)
     explanation = serializers.CharField(source="question.explanation", read_only=True)
     correct_option_key = serializers.SerializerMethodField()
+    max_marks = serializers.SerializerMethodField()
     marks_awarded = serializers.SerializerMethodField()
+    programming_data = serializers.SerializerMethodField()
+    coding_evaluation = serializers.SerializerMethodField()
 
     class Meta:
         model = AttemptQuestionSnapshot
         fields = [
             "id",
+            "question_id",
             "question_order",
+            "question_type",
             "section_type",
             "category",
             "prompt",
@@ -1803,21 +1797,149 @@ class AdminQuestionSnapshotReviewSerializer(serializers.ModelSerializer):
             "selected_option",
             "is_correct",
             "explanation",
+            "max_marks",
             "marks_awarded",
+            "programming_data",
+            "coding_evaluation",
             "answered_at",
         ]
 
+    def _is_coding_snapshot(self, obj):
+        if obj.programming_data:
+            return True
+        if obj.question_id and getattr(obj, "question", None) is not None:
+            from .question_type_utils import get_question_canonical_type
+            return get_question_canonical_type(obj.question) == "CODING"
+        return (obj.section_type or "").strip().upper() == "CODING"
+
+    def _get_section_marks_map(self, obj):
+        attempt = obj.attempt
+        cache_attr = "_cached_review_marks_map"
+        marks_map = getattr(attempt, cache_attr, None)
+        if marks_map is None:
+            marks_map = {}
+            if attempt.assessment_id:
+                for alloc in attempt.assessment.section_allocations.select_related("section").all():
+                    marks_map[alloc.section.code.upper()] = float(alloc.marks_per_question or 1)
+                    marks_map[alloc.section.name.upper()] = float(alloc.marks_per_question or 1)
+            setattr(attempt, cache_attr, marks_map)
+        return marks_map
+
+    def _get_coding_submission_for_snapshot(self, obj):
+        if not obj.question_id:
+            return None
+        attempt = obj.attempt
+        cache_attr = "_cached_review_coding_by_qid"
+        by_qid = getattr(attempt, cache_attr, None)
+        if by_qid is None:
+            from .services import get_authoritative_code_submissions
+            auth_subs = get_authoritative_code_submissions(attempt)
+            by_qid = {
+                sub.programming_question.question_id: sub
+                for sub in auth_subs.values()
+                if sub.programming_question and sub.programming_question.question_id
+            }
+            setattr(attempt, cache_attr, by_qid)
+        return by_qid.get(obj.question_id)
+
+    def get_question_type(self, obj):
+        return "CODING" if self._is_coding_snapshot(obj) else "MCQ"
+
     def get_correct_option_key(self, obj):
+        if self._is_coding_snapshot(obj):
+            return None
         if obj.attempt.state in [
             AssessmentAttempt.State.SUBMITTED,
             AssessmentAttempt.State.TIMED_OUT,
             AssessmentAttempt.State.FLAGGED_FOR_REVIEW,
+            AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
         ]:
             return obj.correct_option_key
         return None
 
+    def get_max_marks(self, obj):
+        sec_key = (obj.section_type or "").strip().upper()
+        marks_map = self._get_section_marks_map(obj)
+        if sec_key in marks_map:
+            return marks_map[sec_key]
+        if obj.programming_data and obj.programming_data.get("marks"):
+            return float(obj.programming_data["marks"])
+        if obj.question_id and getattr(obj, "question", None) is not None and obj.question.marks:
+            return float(obj.question.marks)
+        return 1
+
     def get_marks_awarded(self, obj):
-        return 1 if obj.is_correct is True else 0
+        if self._is_coding_snapshot(obj):
+            sub = self._get_coding_submission_for_snapshot(obj)
+            if not sub:
+                return 0
+            if sub.review_status in (
+                CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED,
+                CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED,
+                CodeSubmission.ReviewStatus.MANUALLY_REJECTED,
+                CodeSubmission.ReviewStatus.MANUALLY_SCORED,
+            ):
+                return float(sub.score_awarded or 0.0)
+            return 0
+        return self.get_max_marks(obj) if obj.is_correct is True else 0
+
+    def get_programming_data(self, obj):
+        if not self._is_coding_snapshot(obj):
+            return None
+        raw = obj.programming_data or {}
+        return {
+            "allowed_languages": raw.get("allowed_languages") or ["python", "java"],
+            "comparison_mode": raw.get("comparison_mode") or "TRIMMED",
+            "time_limit_seconds": raw.get("time_limit_seconds") or 2.0,
+            "total_sample_cases": len(raw.get("sample_test_cases") or []),
+            "total_test_cases": raw.get("total_test_cases") or None,
+        }
+
+    def get_coding_evaluation(self, obj):
+        if not self._is_coding_snapshot(obj):
+            return None
+        sub = self._get_coding_submission_for_snapshot(obj)
+        if not sub:
+            return {
+                "has_submission": False,
+                "evaluation_state": "NOT_SUBMITTED",
+                "score_awarded": 0,
+                "max_marks": self.get_max_marks(obj),
+            }
+        st = sub.review_status
+        if st == CodeSubmission.ReviewStatus.EVALUATION_FAILED:
+            eval_state = "EVALUATION_FAILED"
+        elif st == CodeSubmission.ReviewStatus.EVALUATION_IN_PROGRESS:
+            eval_state = "IN_PROGRESS"
+        elif st == CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED:
+            eval_state = "AUTO_EVALUATED"
+        elif st in (
+            CodeSubmission.ReviewStatus.MANUALLY_ACCEPTED,
+            CodeSubmission.ReviewStatus.MANUALLY_REJECTED,
+            CodeSubmission.ReviewStatus.MANUALLY_SCORED,
+        ):
+            eval_state = "FINALIZED"
+        else:
+            eval_state = "MANUAL_REVIEW_REQUIRED"
+
+        return {
+            "has_submission": True,
+            "submission_id": str(sub.id),
+            "submission_sequence": getattr(sub, "submission_sequence", 1),
+            "language": sub.language,
+            "source_code": sub.source_code,
+            "verdict": sub.verdict,
+            "review_status": sub.review_status,
+            "evaluation_state": eval_state,
+            "score_awarded": float(sub.score_awarded or 0.0),
+            "max_marks": float(sub.max_marks or self.get_max_marks(obj)),
+            "total_test_cases": sub.total_test_cases,
+            "passed_test_cases": sub.passed_test_cases,
+            "execution_time_ms": sub.execution_time_ms,
+            "compile_output": sub.compile_output,
+            "review_notes": sub.review_notes,
+            "created_at": sub.created_at.isoformat() if sub.created_at else None,
+        }
 
 
 class AdminIntegrityEventSerializer(serializers.ModelSerializer):
@@ -1916,6 +2038,7 @@ class AdminAttemptReviewSerializer(serializers.ModelSerializer):
             "coding_score",
             "total_score",
             "percentage",
+            "section_scores",
             "tab_switch_count",
             "fullscreen_exit_count",
             "is_flagged",
@@ -1926,28 +2049,33 @@ class AdminAttemptReviewSerializer(serializers.ModelSerializer):
             "integrity_events",
             "delivery_mode",
             "is_manual_evaluation_pending",
+            "coding_eval_status",
             "pdf_filename",
             "code_submissions",
         ]
 
     delivery_mode = serializers.SerializerMethodField()
     is_manual_evaluation_pending = serializers.SerializerMethodField()
+    coding_eval_status = serializers.SerializerMethodField()
     pdf_filename = serializers.SerializerMethodField()
+
+    def _eval_summary(self, obj):
+        cache_attr = "_cached_coding_eval_summary"
+        summary = getattr(obj, cache_attr, None)
+        if summary is None:
+            from .services import get_attempt_coding_evaluation_summary
+            summary = get_attempt_coding_evaluation_summary(obj)
+            setattr(obj, cache_attr, summary)
+        return summary
 
     def get_delivery_mode(self, obj):
         return obj.assessment.delivery_mode if obj.assessment else "MCQ"
 
     def get_is_manual_evaluation_pending(self, obj):
-        if obj.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION:
-            return True
-        if hasattr(obj, "annotated_pending_code_eval"):
-            return bool(obj.annotated_pending_code_eval)
-        return obj.code_submissions.filter(
-            review_status__in=[
-                CodeSubmission.ReviewStatus.PENDING_REVIEW,
-                CodeSubmission.ReviewStatus.UNDER_REVIEW,
-            ]
-        ).exists()
+        return self._eval_summary(obj)["is_manual_evaluation_pending"]
+
+    def get_coding_eval_status(self, obj):
+        return self._eval_summary(obj)["coding_eval_status"]
 
     def get_pdf_filename(self, obj):
         if obj.assessment and hasattr(obj.assessment, "pdf_document") and obj.assessment.pdf_document:
@@ -1985,8 +2113,15 @@ class AdminAttemptReviewSerializer(serializers.ModelSerializer):
             return obj.annotated_answered_count
         prefetched = getattr(obj, "_prefetched_objects_cache", {})
         if "question_snapshots" in prefetched:
-            return sum(1 for s in obj.question_snapshots.all() if (s.selected_option or "") != "")
-        return obj.question_snapshots.exclude(selected_option="").count()
+            return sum(
+                1
+                for s in obj.question_snapshots.all()
+                if (s.selected_option or "") != "" or (bool(s.programming_data) and s.answered_at is not None)
+            )
+        from django.db.models import Q
+        return obj.question_snapshots.filter(
+            ~Q(selected_option="") | (Q(programming_data__isnull=False) & Q(answered_at__isnull=False))
+        ).count()
     def get_code_submissions(self, obj):
         submissions = obj.code_submissions.select_related(
             "programming_question__question", "reviewed_by"
@@ -2082,25 +2217,30 @@ class AdminResultSerializer(serializers.ModelSerializer):
             "assessment_coding_count",
             "delivery_mode",
             "is_manual_evaluation_pending",
+            "coding_eval_status",
         ]
 
     delivery_mode = serializers.SerializerMethodField()
     is_manual_evaluation_pending = serializers.SerializerMethodField()
+    coding_eval_status = serializers.SerializerMethodField()
+
+    def _eval_summary(self, obj):
+        cache_attr = "_cached_coding_eval_summary"
+        summary = getattr(obj, cache_attr, None)
+        if summary is None:
+            from .services import get_attempt_coding_evaluation_summary
+            summary = get_attempt_coding_evaluation_summary(obj)
+            setattr(obj, cache_attr, summary)
+        return summary
 
     def get_delivery_mode(self, obj):
         return obj.assessment.delivery_mode if obj.assessment else "MCQ"
 
     def get_is_manual_evaluation_pending(self, obj):
-        if obj.state == AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION:
-            return True
-        if hasattr(obj, "annotated_pending_code_eval"):
-            return bool(obj.annotated_pending_code_eval)
-        return obj.code_submissions.filter(
-            review_status__in=[
-                CodeSubmission.ReviewStatus.PENDING_REVIEW,
-                CodeSubmission.ReviewStatus.UNDER_REVIEW,
-            ]
-        ).exists()
+        return self._eval_summary(obj)["is_manual_evaluation_pending"]
+
+    def get_coding_eval_status(self, obj):
+        return self._eval_summary(obj)["coding_eval_status"]
 
     assessment_total_marks = serializers.SerializerMethodField()
     assessment_aptitude_count = serializers.SerializerMethodField()
@@ -2139,6 +2279,7 @@ class AdminQuestionPoolSerializer(serializers.ModelSerializer):
     coding_count = serializers.SerializerMethodField()
     is_mixed = serializers.SerializerMethodField()
     pool_health = serializers.SerializerMethodField()
+    section_breakdown = serializers.SerializerMethodField()
 
     class Meta:
         model = QuestionPool
@@ -2156,6 +2297,7 @@ class AdminQuestionPoolSerializer(serializers.ModelSerializer):
             "coding_count",
             "is_mixed",
             "pool_health",
+            "section_breakdown",
             "created_at",
             "updated_at",
         ]
@@ -2190,10 +2332,26 @@ class AdminQuestionPoolSerializer(serializers.ModelSerializer):
     def get_pool_health(self, obj):
         return compute_pool_health(obj, self._get_breakdown(obj))
 
+    def get_section_breakdown(self, obj):
+        from .section_inheritance_service import inspect_pool_sections
+        return [
+            {
+                "section_id": item["section_id"],
+                "section_name": item["section_name"],
+                "section_code": item["section_code"],
+                "question_count": item["question_count"],
+                "mcq_count": item["mcq_count"],
+                "coding_count": item["coding_count"],
+            }
+            for item in inspect_pool_sections(obj)
+        ]
+
 
 class AdminQuestionPoolItemSerializer(serializers.ModelSerializer):
     question_prompt = serializers.CharField(source="question.prompt", read_only=True)
     question_section = serializers.CharField(source="question.section_type", read_only=True)
+    question_section_id = serializers.IntegerField(source="question.section_id", read_only=True)
+    question_section_name = serializers.SerializerMethodField()
     question_difficulty = serializers.CharField(source="question.difficulty", read_only=True)
     question_marks = serializers.IntegerField(source="question.marks", read_only=True)
     question_category = serializers.CharField(source="question.category", read_only=True)
@@ -2214,6 +2372,8 @@ class AdminQuestionPoolItemSerializer(serializers.ModelSerializer):
             "added_at",
             "question_prompt",
             "question_section",
+            "question_section_id",
+            "question_section_name",
             "question_difficulty",
             "question_marks",
             "question_category",
@@ -2224,6 +2384,11 @@ class AdminQuestionPoolItemSerializer(serializers.ModelSerializer):
             "has_programming_details",
             "question_type",
         ]
+
+    def get_question_section_name(self, obj):
+        if obj.question and obj.question.section:
+            return obj.question.section.name
+        return obj.question.section_type if obj.question else ""
 
     def get_has_programming_details(self, obj):
         try:

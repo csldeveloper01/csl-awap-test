@@ -495,7 +495,10 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
 
     // Step 4: Load full assessment test-case configuration (Sample + Additional + Hidden) on Submit
     try {
-      const evalConfig = await fetchEvaluationCases(attemptId, authoritativeQuestionId);
+      let evalConfig = await fetchEvaluationCases(attemptId, authoritativeQuestionId).catch(() => null);
+      if (!evalConfig) {
+        evalConfig = await fetchEvaluationCases(attemptId, authoritativeQuestionId);
+      }
       if (evalConfig && Array.isArray(evalConfig.test_cases) && evalConfig.test_cases.length > 0) {
         configuredCases = evalConfig.test_cases;
       }
@@ -506,7 +509,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
         questionMaxMarks = Math.max(1, Number(evalConfig.max_marks));
       }
     } catch {
-      // Fallback cleanly to snapshot sample cases if evaluation-cases fetch fails
+      // Fallback cleanly to snapshot sample cases if evaluation-cases fetch fails twice
     }
 
     let evalPayload: CodeSubmitPayload['evaluation_summary'] | undefined;
@@ -561,11 +564,14 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
 
         if (
           pipelineRes.overallStatus === 'RUNTIME_LOAD_ERROR' ||
-          pipelineRes.overallStatus === 'BROWSER_RUNTIME_UNSUPPORTED'
+          pipelineRes.overallStatus === 'BROWSER_RUNTIME_UNSUPPORTED' ||
+          pipelineRes.overallStatus === 'CANCELLED'
         ) {
           setSubmitError(
-            pipelineRes.compilationErrors ||
-              `The ${formatLanguageLabel(language)} browser execution runtime failed to initialize. Your draft is saved locally; please retry shortly.`
+            pipelineRes.overallStatus === 'CANCELLED'
+              ? 'Code evaluation was cancelled before completion. No submission was recorded.'
+              : pipelineRes.compilationErrors ||
+                `The ${formatLanguageLabel(language)} browser execution runtime failed to initialize. Your draft is saved locally; please retry shortly.`
           );
           return;
         }
@@ -2106,8 +2112,10 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                               }}
                             >
                               {submitResult.review_status === 'AUTO_BROWSER_EVALUATED'
-                                ? 'Browser Evaluated (Pending Official Verification)'
-                                : 'Pending Manual Evaluation'}
+                                ? 'Automatically Evaluated'
+                                : submitResult.review_status === 'EVALUATION_FAILED'
+                                ? 'Evaluation Failed'
+                                : 'Manual Review Required'}
                             </span>
                           </div>
                           <div style={{ fontSize: '12px', marginTop: '6px', color: t.textSecondary }}>

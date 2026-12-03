@@ -9,7 +9,6 @@ import {
   getDepartmentSections,
   getCandidateAssessments,
   recoverStudentAttempt,
-  requestInstitutionAddition,
   resolveAccessCode,
   type RegistrationPayload,
   type CollegeOption,
@@ -210,17 +209,6 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   } | null>(null);
   const [candidateAssessments, setCandidateAssessments] = useState<CandidateAssessmentItem[]>([]);
   const [loadingAssessments, setLoadingAssessments] = useState<boolean>(false);
-
-  // Institution Addition Request Modal
-  const [showRequestCollegeModal, setShowRequestCollegeModal] = useState(false);
-  const [requestCollegeForm, setRequestCollegeForm] = useState({
-    institution_name: '',
-    city: '',
-    state: '',
-  });
-  const [submittingCollegeRequest, setSubmittingCollegeRequest] = useState(false);
-  const [collegeRequestSuccess, setCollegeRequestSuccess] = useState('');
-  const [collegeRequestError, setCollegeRequestError] = useState('');
 
   useEffect(() => {
     if (initialStep === 'select_assessment') {
@@ -558,30 +546,6 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     setDepartments([]);
     setSections([]);
     setCollegeSearch('');
-  };
-
-  const handleSubmitCollegeRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!requestCollegeForm.institution_name.trim()) {
-      setCollegeRequestError('Institution name is required.');
-      return;
-    }
-    try {
-      setSubmittingCollegeRequest(true);
-      setCollegeRequestError('');
-      const res = await requestInstitutionAddition({
-        institution_name: requestCollegeForm.institution_name.trim(),
-        email: formData.email,
-        city: requestCollegeForm.city.trim(),
-        state: requestCollegeForm.state.trim(),
-      });
-      setCollegeRequestSuccess(res.message);
-      setRequestCollegeForm({ institution_name: '', city: '', state: '' });
-    } catch (err: unknown) {
-      setCollegeRequestError(err instanceof Error ? err.message : 'Failed to submit institution request.');
-    } finally {
-      setSubmittingCollegeRequest(false);
-    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -1792,26 +1756,6 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                     <div style={{ position: 'relative' }}>
                       <label htmlFor="college_search_input" style={labelStyle}>
                         <span>College / Institution *</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowRequestCollegeModal(true);
-                            setCollegeRequestSuccess('');
-                            setCollegeRequestError('');
-                          }}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            padding: 0,
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            color: '#0D52D6',
-                            cursor: 'pointer',
-                            textDecoration: 'underline',
-                          }}
-                        >
-                          Institution not listed?
-                        </button>
                       </label>
 
                       {selectedCollegeName ? (
@@ -2728,130 +2672,6 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
           )}
         </div>
       </section>
-
-      {/* Institution Addition Request Modal */}
-      {showRequestCollegeModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.6)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '16px',
-          }}
-        >
-          <div
-            style={{
-              backgroundColor: '#FFFFFF',
-              borderRadius: '14px',
-              padding: '24px',
-              maxWidth: '460px',
-              width: '100%',
-              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <h3 style={{ fontSize: '16px', fontWeight: 800, color: '#0B2E6F', margin: 0 }}>
-                Request Institution Addition
-              </h3>
-              <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setShowRequestCollegeModal(false)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  color: '#64748B',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  padding: '4px',
-                }}
-              >
-                <CloseIcon size={18} />
-              </button>
-            </div>
-            <p style={{ fontSize: '12.5px', color: '#64748B', lineHeight: 1.5, margin: '0 0 16px 0' }}>
-              If your college is not listed, submit your institution details for verification.
-            </p>
-            {collegeRequestSuccess ? (
-              <div style={{ padding: '12px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', color: '#065F46', fontSize: '13px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <CheckIcon size={15} color="#059669" />
-                  <span>{collegeRequestSuccess}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowRequestCollegeModal(false)}
-                  style={{ display: 'block', marginTop: '12px', padding: '7px 14px', backgroundColor: '#059669', color: '#FFFFFF', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
-                >
-                  Close
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleSubmitCollegeRequest} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {collegeRequestError && (
-                  <div style={{ padding: '10px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '6px', color: '#DC2626', fontSize: '12px' }}>
-                    {collegeRequestError}
-                  </div>
-                )}
-                <div>
-                  <label style={labelStyle}>Institution Full Name *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Government College of Engineering"
-                    value={requestCollegeForm.institution_name}
-                    onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, institution_name: e.target.value })}
-                    style={getInputStyle(false)}
-                  />
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: isTabletOrLarger ? '1fr 1fr' : '1fr', gap: '10px' }}>
-                  <div>
-                    <label style={labelStyle}>City / District</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Chennai"
-                      value={requestCollegeForm.city}
-                      onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, city: e.target.value })}
-                      style={getInputStyle(false)}
-                    />
-                  </div>
-                  <div>
-                    <label style={labelStyle}>State</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Tamil Nadu"
-                      value={requestCollegeForm.state}
-                      onChange={(e) => setRequestCollegeForm({ ...requestCollegeForm, state: e.target.value })}
-                      style={getInputStyle(false)}
-                    />
-                  </div>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
-                  <button
-                    type="button"
-                    onClick={() => setShowRequestCollegeModal(false)}
-                    style={{ padding: '8px 14px', backgroundColor: '#F1F5F9', border: '1px solid #CBD5E1', borderRadius: '8px', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={submittingCollegeRequest}
-                    style={{ padding: '8px 18px', backgroundColor: '#0D52D6', color: '#FFFFFF', border: 'none', borderRadius: '8px', fontSize: '13px', fontWeight: 700, cursor: submittingCollegeRequest ? 'not-allowed' : 'pointer' }}
-                  >
-                    {submittingCollegeRequest ? 'Submitting...' : 'Submit Request'}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

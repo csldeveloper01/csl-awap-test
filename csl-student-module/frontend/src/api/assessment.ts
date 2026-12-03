@@ -668,6 +668,7 @@ export interface CodeSubmitResult {
   engine_version?: string;
   status?: string;
   review_status?: string;
+  evaluation_state?: 'AUTO_EVALUATED' | 'EVALUATION_FAILED' | 'IN_PROGRESS' | 'MANUAL_REVIEW_REQUIRED' | string;
   verdict: string;
   message?: string;
   language?: string;
