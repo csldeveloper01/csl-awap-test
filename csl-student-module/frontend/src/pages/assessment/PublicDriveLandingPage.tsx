@@ -177,7 +177,7 @@ function PublicDriveLandingContent() {
               </Link>
 
               <Link
-                to={`/assessment/register?drive=${driveCode}&action=resume`}
+                to={`/assessment/register?drive=${driveCode}&tab=login`}
                 style={{
                   display: 'block',
                   padding: '12px 20px',

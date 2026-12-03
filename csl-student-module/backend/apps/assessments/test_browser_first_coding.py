@@ -604,3 +604,29 @@ class BrowserFirstCodingWorkflowTestCase(TestCase):
         self.assertEqual(self.attempt.state, AssessmentAttempt.State.SUBMITTED)
         self.assertEqual(self.attempt.coding_score, 10)
         self.assertEqual(self.attempt.total_score, 15)
+
+    def test_negative_score_clamped_to_zero(self):
+        res = self.cand1_client.post(
+            "/api/assessment/code/submit/",
+            {
+                "attempt_id": str(self.attempt.id),
+                "question_id": self.coding_q.id,
+                "language": "python",
+                "source_code": "print('neg')",
+                "engine_version": "pyodide-worker-v1",
+                "evaluation_summary": {
+                    "total_test_cases": 2,
+                    "passed_count": 0,
+                    "failed_count": 2,
+                    "score_awarded": -25.0,
+                    "max_marks": 10.0,
+                    "comparison_mode": "TRIMMED",
+                    "verdict": "WRONG_ANSWER",
+                    "execution_time_ms": 4.0,
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["score_awarded"], 0.0)
+        self.assertTrue(res.data["evaluation_summary"]["score_clamped"])

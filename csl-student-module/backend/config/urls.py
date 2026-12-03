@@ -55,8 +55,6 @@ def health_check(request):
 urlpatterns = [
     path('health/', health_check, name='health-check'),
     path('api/auth/', include('apps.auth_api.urls')),
-    path('api/student/', include('apps.users.urls')),
-    path('api/student/activities/', include('apps.activities.urls')),
     path('api/assessment/', include('apps.assessments.urls')),
     path('api/csl-admin/', include('apps.assessments.admin_urls')),
     path('api/colleges/', StudentCollegesListView.as_view(), name='root-colleges-list'),

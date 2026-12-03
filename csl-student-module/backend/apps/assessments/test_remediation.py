@@ -168,15 +168,15 @@ class RemediationEndToEndTests(TestCase):
 
     def test_student_recovery_explicit_diagnostics(self):
         unauthed_client = APIClient()
-        # Non-existent register number
+        # Non-existent register number returns generic non-enumerating 401
         res1 = unauthed_client.post("/api/assessment/recover/", {
             "register_number": "NONEXISTENT999",
             "verification_factor": "test@csl.local"
         })
-        self.assertEqual(res1.status_code, status.HTTP_404_NOT_FOUND)
-        self.assertIn("No candidate found with register number", res1.data["detail"])
+        self.assertEqual(res1.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(res1.data["detail"], "The verification details do not match this Register / Roll Number.")
 
-        # Real candidate but mismatched email/phone
+        # Real candidate but mismatched email/phone returns identical generic non-enumerating 401
         cand = Candidate.objects.create(
             full_name="Real Student",
             register_number="CSL2026001",
@@ -190,7 +190,7 @@ class RemediationEndToEndTests(TestCase):
             "verification_factor": "wrong@college.edu"
         })
         self.assertEqual(res2.status_code, status.HTTP_401_UNAUTHORIZED)
-        self.assertIn("Verification factor does not match our records", res2.data["detail"])
+        self.assertEqual(res2.data["detail"], "The verification details do not match this Register / Roll Number.")
 
     def test_repeat_admin_test_run(self):
         assessment = Assessment.objects.create(

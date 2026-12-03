@@ -15,6 +15,12 @@ import {
   hasLiveVideoTrack,
   hasLiveAudioTrack,
 } from '../../utils/proctoringStreamStore';
+import {
+  ChevronDownIcon,
+  EyeIcon,
+  IntegrityIcon,
+  OverviewIcon,
+} from '../common/Icons';
 
 export interface ProctoringStatusPanelProps {
   session: ProctoringSessionResponse;
@@ -22,6 +28,7 @@ export interface ProctoringStatusPanelProps {
   screenStream?: MediaStream | null;
   cameraBypassed?: boolean;
   cameraRecoveryReason?: string;
+  layout?: 'sidebar' | 'strip';
   onCameraReconnected?: (newStream: MediaStream) => void;
   onScreenShareReconnected?: (newStream: MediaStream) => void;
   onViolationThresholdExceeded?: (reason: string) => void;
@@ -33,6 +40,7 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
   screenStream = null,
   cameraBypassed = false,
   cameraRecoveryReason = '',
+  layout = 'sidebar',
   onCameraReconnected,
   onScreenShareReconnected,
   onViolationThresholdExceeded,
@@ -56,6 +64,11 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
   const [showScreenRecovery, setShowScreenRecovery] = useState<boolean>(!hasLiveScreen);
   const [reconnectingScreen, setReconnectingScreen] = useState<boolean>(false);
   const [recoveryError, setRecoveryError] = useState<string>('');
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(layout === 'strip');
+
+  useEffect(() => {
+    setIsCollapsed(layout === 'strip');
+  }, [layout]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const animFrameRef = useRef<number | null>(null);
@@ -433,7 +446,13 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
       const track = newStream.getVideoTracks()[0];
       if (!track || track.readyState !== 'live') {
         newStream.getTracks().forEach((t) => t.stop());
-        throw new Error('No active screen video track was selected.');
+        throw new Error('Please select Entire Screen and start screen sharing to continue.');
+      }
+
+      const trackSettings = track.getSettings?.();
+      if (trackSettings?.displaySurface && trackSettings.displaySurface !== 'monitor') {
+        newStream.getTracks().forEach((t) => t.stop());
+        throw new Error('Please select Entire Screen and start screen sharing to continue.');
       }
 
       if (screenStream && screenStream !== newStream) {
@@ -456,8 +475,8 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
     } catch (err: any) {
       setRecoveryError(
         err?.name === 'NotAllowedError'
-          ? 'Screen share permission was cancelled or denied. Please choose your entire screen to resume.'
-          : err?.message || 'Screen share reconnection failed. Please grant permission to share your screen.'
+          ? 'Please select Entire Screen and start screen sharing to continue.'
+          : err?.message || 'Please select Entire Screen and start screen sharing to continue.'
       );
     } finally {
       setReconnectingScreen(false);
@@ -466,163 +485,302 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
 
   return (
     <>
-      {/* Compact Pinned Widget in Top-Right / Header Area */}
+      {/* Docked Non-Obstructing Proctoring Monitor (fits sidebar or compact top strip without floating overlap) */}
       <div
+        data-testid="proctoring-status-panel"
         style={{
-          position: 'fixed',
-          top: '16px',
-          right: '16px',
-          zIndex: 9990,
+          position: 'relative',
+          width: '100%',
           backgroundColor: '#FFFFFF',
-          borderRadius: '12px',
-          border: '1px solid #E2E8F0',
-          boxShadow: '0 8px 24px -4px rgba(11, 46, 111, 0.12)',
-          padding: '10px',
-          width: '160px',
+          borderRadius: layout === 'strip' ? '10px' : '14px',
+          border: '1px solid rgba(245, 184, 61, 0.28)',
+          boxShadow: '0 2px 10px -2px rgba(11, 46, 111, 0.06)',
+          padding: layout === 'strip' ? '6px 12px' : '10px 12px',
+          boxSizing: 'border-box',
+          flexShrink: 0,
           fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif",
         }}
       >
-        {/* Webcam Live Thumbnail Preview (or Camera-Waived Sentinel Pill) */}
-        {hasLiveCamera ? (
-          <div
-            style={{
-              position: 'relative',
-              width: '140px',
-              height: '105px',
-              borderRadius: '8px',
-              overflow: 'hidden',
-              backgroundColor: '#0F172A',
-              marginBottom: '8px',
-            }}
-          >
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                transform: 'scaleX(-1)',
-              }}
-            />
-
-            {/* Sentinel Status Badge overlay */}
+        {layout === 'strip' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <div
               style={{
-                position: 'absolute',
-                top: '4px',
-                left: '4px',
-                backgroundColor: 'rgba(15, 23, 42, 0.8)',
-                padding: '2px 6px',
-                borderRadius: '4px',
-                fontSize: '9px',
-                fontWeight: 800,
-                color: '#38BDF8',
-                letterSpacing: '0.04em',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                flexWrap: 'wrap',
               }}
             >
-              SENTINEL
-            </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', minWidth: 0 }}>
+                {hasLiveCamera ? (
+                  <div
+                    style={{
+                      position: 'relative',
+                      width: isCollapsed ? '46px' : '116px',
+                      height: isCollapsed ? '32px' : '78px',
+                      borderRadius: '7px',
+                      overflow: 'hidden',
+                      backgroundColor: '#0F172A',
+                      flexShrink: 0,
+                      border: '1px solid #CBD5E1',
+                    }}
+                  >
+                    <video
+                      ref={videoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'cover',
+                        transform: 'scaleX(-1)',
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 800,
+                      color: '#0369A1',
+                      backgroundColor: '#F0F9FF',
+                      border: '1px solid #BAE6FD',
+                      borderRadius: '6px',
+                      padding: '4px 8px',
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    SENTINEL
+                  </span>
+                )}
 
-            {/* Face count indicator */}
-            <div
-              style={{
-                position: 'absolute',
-                bottom: '4px',
-                right: '4px',
-                backgroundColor: faceCount === 1 ? 'rgba(16, 185, 129, 0.9)' : 'rgba(239, 68, 68, 0.9)',
-                color: '#FFFFFF',
-                padding: '1px 5px',
-                borderRadius: '3px',
-                fontSize: '9px',
-                fontWeight: 700,
-              }}
-            >
-              {faceCount === 1 ? '1 Face' : faceCount === 0 ? 'No Face' : `${faceCount} Faces`}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '11px' }}>
+                  <span style={{ fontWeight: 800, color: '#0B2E6F', letterSpacing: '0.02em' }}>SENTINEL</span>
+                  <span style={{ color: cameraActive ? '#15803D' : cameraBypassed ? '#0284C7' : '#DC2626', fontWeight: 700 }}>
+                    Cam: {cameraActive ? 'Active' : cameraBypassed ? 'Waived' : 'Offline'}
+                  </span>
+                  <span style={{ color: micActive ? '#15803D' : cameraBypassed ? '#0284C7' : '#D97706', fontWeight: 700 }}>
+                    Mic: {micActive ? 'Active' : cameraBypassed ? 'Waived' : 'Off'}
+                  </span>
+                  <span style={{ color: screenShareActive ? '#15803D' : '#DC2626', fontWeight: 700 }}>
+                    Screen: {screenShareActive ? 'Sharing' : 'Stopped'}
+                  </span>
+                  <span
+                    style={{
+                      padding: '2px 7px',
+                      borderRadius: '9999px',
+                      backgroundColor: faceCount === 1 ? '#DCFCE7' : '#FEF2F2',
+                      color: faceCount === 1 ? '#15803D' : '#B91C1C',
+                      fontSize: '10px',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {!hasLiveCamera ? 'Pose: Waived' : faceCount === 1 ? '1 Face Locked' : faceCount === 0 ? 'No Face' : `${faceCount} Faces`}
+                  </span>
+                  <span
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: '9999px',
+                      backgroundColor: riskScore < 20 ? '#F0FDF4' : riskScore < 50 ? '#FEFCE8' : '#FEF2F2',
+                      color: riskScore < 20 ? '#15803D' : riskScore < 50 ? '#A16207' : '#991B1B',
+                      fontSize: '10.5px',
+                      fontWeight: 800,
+                    }}
+                  >
+                    Security Index: {Math.max(0, 100 - riskScore)}/100
+                  </span>
+                </div>
+              </div>
+
+              {hasLiveCamera && (
+                <button
+                  type="button"
+                  onClick={() => setIsCollapsed((v) => !v)}
+                  style={{
+                    backgroundColor: '#F8FAFC',
+                    border: '1px solid #E2E8F0',
+                    color: '#475569',
+                    borderRadius: '6px',
+                    padding: '3px 9px',
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                  }}
+                >
+                  <span>{isCollapsed ? 'Expand Camera' : 'Minimize Camera'}</span>
+                  <ChevronDownIcon size={12} color="#475569" />
+                </button>
+              )}
             </div>
           </div>
         ) : (
-          <div
-            style={{
-              padding: '8px 10px',
-              borderRadius: '8px',
-              backgroundColor: '#F0F9FF',
-              border: '1px solid #BAE6FD',
-              marginBottom: '8px',
-              textAlign: 'center',
-            }}
-          >
-            <div style={{ fontSize: '9px', fontWeight: 800, color: '#0369A1', letterSpacing: '0.04em' }}>
-              SENTINEL ACTIVE
+          <div>
+            {/* Compact Header Row */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: isCollapsed ? '4px' : '8px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <IntegrityIcon size={14} color="#0D52D6" />
+                <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#0B2E6F', letterSpacing: '0.02em' }}>
+                  CSL Sentinel
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCollapsed((v) => !v)}
+                style={{
+                  backgroundColor: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  color: '#475569',
+                  borderRadius: '5px',
+                  padding: '2px 7px',
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {isCollapsed ? 'Show' : 'Hide'}
+              </button>
             </div>
-            <div style={{ fontSize: '10px', color: '#0C4A6E', fontWeight: 600, marginTop: '2px' }}>
-              {cameraBypassed ? 'Camera Waiver Applied' : 'Screen & Activity Guard'}
+
+            {/* Webcam Live Thumbnail Preview (kept mounted cleanly at minimal footprint when collapsed so tracking persists) */}
+            {hasLiveCamera ? (
+              <div
+                style={{
+                  position: 'relative',
+                  width: isCollapsed ? '1px' : '100%',
+                  height: isCollapsed ? '1px' : '92px',
+                  opacity: isCollapsed ? 0 : 1,
+                  pointerEvents: isCollapsed ? 'none' : 'auto',
+                  borderRadius: '8px',
+                  overflow: 'hidden',
+                  backgroundColor: '#0F172A',
+                  marginBottom: isCollapsed ? 0 : '8px',
+                }}
+              >
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                    transform: 'scaleX(-1)',
+                  }}
+                />
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '4px',
+                    left: '4px',
+                    backgroundColor: 'rgba(15, 23, 42, 0.82)',
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    fontSize: '9px',
+                    fontWeight: 800,
+                    color: '#38BDF8',
+                    letterSpacing: '0.04em',
+                  }}
+                >
+                  LIVE
+                </div>
+                <div
+                  style={{
+                    position: 'absolute',
+                    bottom: '4px',
+                    right: '4px',
+                    backgroundColor: faceCount === 1 ? 'rgba(16, 185, 129, 0.9)' : 'rgba(239, 68, 68, 0.9)',
+                    color: '#FFFFFF',
+                    padding: '1px 5px',
+                    borderRadius: '3px',
+                    fontSize: '9px',
+                    fontWeight: 700,
+                  }}
+                >
+                  {faceCount === 1 ? '1 Face' : faceCount === 0 ? 'No Face' : `${faceCount} Faces`}
+                </div>
+              </div>
+            ) : !isCollapsed ? (
+              <div
+                style={{
+                  padding: '6px 8px',
+                  borderRadius: '8px',
+                  backgroundColor: '#F0F9FF',
+                  border: '1px solid #BAE6FD',
+                  marginBottom: '8px',
+                  textAlign: 'center',
+                }}
+              >
+                <div style={{ fontSize: '9px', fontWeight: 800, color: '#0369A1', letterSpacing: '0.04em' }}>
+                  SENTINEL ACTIVE
+                </div>
+                <div style={{ fontSize: '10px', color: '#0C4A6E', fontWeight: 600, marginTop: '2px' }}>
+                  {cameraBypassed ? 'Camera Waiver Applied' : 'Screen & Activity Guard'}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Status Indicators */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: '#64748B' }}>Camera / Mic:</span>
+                <span
+                  style={{
+                    fontWeight: 700,
+                    color: cameraActive ? '#16A34A' : cameraBypassed ? '#0284C7' : '#DC2626',
+                  }}
+                >
+                  {cameraActive ? (micActive ? 'Active' : 'Cam Only') : cameraBypassed ? 'Waived' : 'Offline'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: '#64748B' }}>Screen / Pose:</span>
+                <span
+                  style={{
+                    fontWeight: 700,
+                    color: !screenShareActive ? '#DC2626' : poseDeviated ? '#D97706' : '#16A34A',
+                  }}
+                >
+                  {screenShareActive
+                    ? !hasLiveCamera
+                      ? 'Sharing'
+                      : poseDeviated
+                      ? 'Pose Deviated'
+                      : 'Sharing / Centered'
+                    : 'Stopped'}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  marginTop: '3px',
+                  padding: '3px 6px',
+                  borderRadius: '4px',
+                  backgroundColor: riskScore < 20 ? '#F0FDF4' : riskScore < 50 ? '#FEFCE8' : '#FEF2F2',
+                  color: riskScore < 20 ? '#15803D' : riskScore < 50 ? '#A16207' : '#991B1B',
+                  fontSize: '10px',
+                  fontWeight: 800,
+                  textAlign: 'center',
+                }}
+              >
+                Security Index: {Math.max(0, 100 - riskScore)}/100
+              </div>
             </div>
           </div>
         )}
-
-        {/* Status Indicators Pill */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '10px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ color: '#64748B' }}>Camera:</span>
-            <span
-              style={{
-                fontWeight: 700,
-                color: cameraActive ? '#16A34A' : cameraBypassed ? '#0284C7' : '#DC2626',
-              }}
-            >
-              {cameraActive ? '● Active' : cameraBypassed ? '● Waived' : '● Offline'}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ color: '#64748B' }}>Mic:</span>
-            <span
-              style={{
-                fontWeight: 700,
-                color: micActive ? '#16A34A' : cameraBypassed ? '#0284C7' : '#D97706',
-              }}
-            >
-              {micActive ? '● Active' : cameraBypassed ? '● Waived' : '○ Off'}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ color: '#64748B' }}>Screen Share:</span>
-            <span style={{ fontWeight: 700, color: screenShareActive ? '#16A34A' : '#DC2626' }}>
-              {screenShareActive ? '● Sharing' : '● Stopped'}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ color: '#64748B' }}>Head Pose:</span>
-            <span
-              style={{
-                fontWeight: 700,
-                color: !hasLiveCamera ? '#0284C7' : poseDeviated ? '#D97706' : '#16A34A',
-              }}
-            >
-              {!hasLiveCamera ? '● Waived' : poseDeviated ? '▲ Deviated' : '● Centred'}
-            </span>
-          </div>
-
-          <div
-            style={{
-              marginTop: '4px',
-              padding: '3px 6px',
-              borderRadius: '4px',
-              backgroundColor: riskScore < 20 ? '#F0FDF4' : riskScore < 50 ? '#FEFCE8' : '#FEF2F2',
-              color: riskScore < 20 ? '#15803D' : riskScore < 50 ? '#A16207' : '#991B1B',
-              fontSize: '10px',
-              fontWeight: 800,
-              textAlign: 'center',
-            }}
-          >
-            Security Index: {Math.max(0, 100 - riskScore)}/100
-          </div>
-        </div>
       </div>
 
       {/* Floating Active Warning Banner */}
@@ -647,7 +805,7 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
             animation: 'pulse 2s infinite',
           }}
         >
-          <span style={{ fontSize: '20px' }}>⚠️</span>
+          <IntegrityIcon size={20} color="#991B1B" />
           <div>
             <strong style={{ display: 'block', fontSize: '13px' }}>CSL Sentinel Integrity Notice:</strong>
             <span style={{ fontSize: '12px' }}>{activeAlert}</span>
@@ -689,14 +847,17 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
                 borderRadius: '50%',
                 backgroundColor: '#FEE2E2',
                 color: '#DC2626',
-                fontSize: '30px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 margin: '0 auto 16px',
               }}
             >
-              {showCameraRecovery && !showScreenRecovery ? '📷' : '🖥️'}
+              {showCameraRecovery && !showScreenRecovery ? (
+                <EyeIcon size={28} color="#DC2626" />
+              ) : (
+                <OverviewIcon size={28} color="#DC2626" />
+              )}
             </div>
             <h3 style={{ fontSize: '20px', fontWeight: 800, color: '#0F172A', marginBottom: '8px' }}>
               {showCameraRecovery && showScreenRecovery
@@ -726,8 +887,9 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
                   Camera & Microphone Stream Offline
                 </div>
                 {cameraRecoveryError && (
-                  <div style={{ fontSize: '12px', color: '#B91C1C', marginBottom: '10px' }}>
-                    ⚠️ {cameraRecoveryError}
+                  <div style={{ fontSize: '12px', color: '#B91C1C', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <IntegrityIcon size={14} color="#B91C1C" />
+                    <span>{cameraRecoveryError}</span>
                   </div>
                 )}
                 <button
@@ -765,8 +927,9 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
                   Screen Sharing Stream Offline
                 </div>
                 {recoveryError && (
-                  <div style={{ fontSize: '12px', color: '#B91C1C', marginBottom: '10px' }}>
-                    ⚠️ {recoveryError}
+                  <div style={{ fontSize: '12px', color: '#B91C1C', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <IntegrityIcon size={14} color="#B91C1C" />
+                    <span>{recoveryError}</span>
                   </div>
                 )}
                 <button

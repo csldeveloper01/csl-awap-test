@@ -5,6 +5,15 @@ import { SecurePdfViewer } from '../../components/assessment/SecurePdfViewer';
 import { CodingPlaygroundPane } from '../../components/assessment/CodingPlaygroundPane';
 import { ProctoringStatusPanel } from '../../components/assessment/ProctoringStatusPanel';
 import { DeviceCompatibilityGate } from '../../components/assessment/DeviceCompatibilityGate';
+import {
+  CheckIcon,
+  ClockIcon,
+  CloseIcon,
+  EyeIcon,
+  IntegrityIcon,
+  OverviewIcon,
+  TargetIcon,
+} from '../../components/common/Icons';
 import { clearAttemptCodingDrafts } from '../../utils/codeExecution/draftStorage';
 import { sharedBrowserExecutionAdapter } from '../../utils/codeExecution/BrowserCodeExecutionAdapter';
 import { evaluateDevToolsSignals } from '../../utils/proctoringSignals';
@@ -1001,7 +1010,9 @@ function AssessmentExamPageContent() {
             textAlign: 'center',
           }}
         >
-          <div style={{ fontSize: '32px', marginBottom: '12px' }}>⚠️</div>
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '12px' }}>
+            <IntegrityIcon size={32} color="#DC2626" />
+          </div>
           <h2 style={{ color: '#DC2626', fontSize: '18px', fontWeight: 700, marginBottom: '8px' }}>
             {error ? 'Unable to Access Assessment' : 'No Questions Available'}
           </h2>
@@ -1065,6 +1076,30 @@ function AssessmentExamPageContent() {
   const isUrgent = remainingSeconds < 300; // < 5 mins
   const isCritical = remainingSeconds < 60; // < 1 min
 
+  const renderProctoringPanel = (layout: 'sidebar' | 'strip') => {
+    if (isSimulationMode || !proctoringSession) return null;
+    return (
+      <ProctoringStatusPanel
+        session={proctoringSession}
+        cameraStream={proctoringCamStream}
+        screenStream={proctoringScStream}
+        cameraBypassed={cameraBypassed}
+        cameraRecoveryReason={cameraRecoveryReason}
+        layout={layout}
+        onCameraReconnected={(newStream) => {
+          setProctoringCamStream(newStream);
+          setCameraRecoveryReason('');
+          updateCachedCameraStream(newStream);
+        }}
+        onScreenShareReconnected={(newStream) => {
+          setProctoringScStream(newStream);
+          updateCachedScreenStream(newStream);
+        }}
+        onViolationThresholdExceeded={(reason) => handlePolicyViolationAutoSubmit(reason)}
+      />
+    );
+  };
+
   return (
     <div
       style={{
@@ -1092,7 +1127,7 @@ function AssessmentExamPageContent() {
             alignItems: 'center',
           }}
         >
-          <span>🧪 ADMIN SIMULATION / TEST RUN MODE — Proctoring, Sentinel telemetry, and fullscreen enforcement are bypassed.</span>
+          <span>ADMIN SIMULATION / TEST RUN MODE — Proctoring, Sentinel telemetry, and fullscreen enforcement are bypassed.</span>
           <span style={{ fontSize: '12px', fontWeight: 600 }}>Isolated Sandbox Attempt</span>
         </div>
       )}
@@ -1147,7 +1182,7 @@ function AssessmentExamPageContent() {
                 fontWeight: 500,
               }}
             >
-              {attempt?.assessment_code ? `${attempt.assessment_code} • ` : ''}{isPdfCoding ? 'PDF Assessment Mode' : `Total ${attempt?.total_questions || 50} Questions`}
+              {attempt?.assessment_code ? `${attempt.assessment_code} • ` : ''}{isPdfCoding ? 'PDF Assessment Mode' : `Total ${attempt?.questions?.length || attempt?.total_questions || 0} Questions`}
             </p>
           </div>
         </div>
@@ -1170,7 +1205,7 @@ function AssessmentExamPageContent() {
                 fontWeight: 800,
               }}
             >
-              🛡️
+              <IntegrityIcon size={12} color="#16A34A" />
             </div>
             <div>
               <div style={{ fontSize: '11px', fontWeight: 600, color: '#374151', lineHeight: 1.1 }}>
@@ -1204,7 +1239,7 @@ function AssessmentExamPageContent() {
                 fontWeight: 800,
               }}
             >
-              {isFullscreen ? '✓' : '!'}
+              {isFullscreen ? <CheckIcon size={12} color="#16A34A" /> : '!'}
             </div>
             <div>
               <div style={{ fontSize: '11px', fontWeight: 600, color: '#374151', lineHeight: 1.1 }}>
@@ -1238,7 +1273,7 @@ function AssessmentExamPageContent() {
                 fontWeight: 800,
               }}
             >
-              👁️
+              <EyeIcon size={12} color="#16A34A" />
             </div>
             <div>
               <div style={{ fontSize: '11px', fontWeight: 600, color: '#374151', lineHeight: 1.1 }}>
@@ -1277,7 +1312,7 @@ function AssessmentExamPageContent() {
                 color: isCritical ? '#DC2626' : '#B45309',
               }}
             >
-              ⏱
+              <ClockIcon size={16} color={isCritical ? '#DC2626' : '#B45309'} />
             </div>
             <div>
               <div
@@ -1365,7 +1400,7 @@ function AssessmentExamPageContent() {
             zIndex: 15,
           }}
         >
-          <span>⚠️</span>
+          <IntegrityIcon size={16} color="#92400E" />
           <span>
             <strong>Network Disconnected:</strong> You are currently offline. Answers are safely preserved locally on your device and will synchronize automatically.
           </span>
@@ -1388,7 +1423,10 @@ function AssessmentExamPageContent() {
             boxSizing: 'border-box',
           }}
         >
-          <span>⚠️ {tabWarning}</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <IntegrityIcon size={14} color="#92400E" />
+            <span>{tabWarning}</span>
+          </span>
           <button
             onClick={() => setTabWarning('')}
             style={{
@@ -1420,7 +1458,10 @@ function AssessmentExamPageContent() {
             boxSizing: 'border-box',
           }}
         >
-          <span>⚠️ {fullscreenWarning}</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <IntegrityIcon size={14} color="#B45309" />
+            <span>{fullscreenWarning}</span>
+          </span>
           <button
             onClick={handleReenterFullscreen}
             style={{
@@ -1454,7 +1495,10 @@ function AssessmentExamPageContent() {
             boxSizing: 'border-box',
           }}
         >
-          <span>🛡️ Security Alert: {securityWarning}</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <IntegrityIcon size={14} color="#B91C1C" />
+            <span>Security Alert: {securityWarning}</span>
+          </span>
           <button
             onClick={() => setSecurityWarning('')}
             style={{
@@ -1484,6 +1528,13 @@ function AssessmentExamPageContent() {
             boxSizing: 'border-box',
           }}
         >
+          {/* Docked Sentinel Strip for PDF Mode */}
+          {!isSimulationMode && proctoringSession && (
+            <div style={{ marginBottom: '10px' }}>
+              {renderProctoringPanel('strip')}
+            </div>
+          )}
+
           {/* PDF Mode Info Bar */}
           <div
             style={{
@@ -1514,7 +1565,8 @@ function AssessmentExamPageContent() {
                   gap: '5px',
                 }}
               >
-                📄 PDF Coding Assessment Mode
+                <OverviewIcon size={13} color="#6D28D9" />
+                <span>PDF Coding Assessment Mode</span>
               </span>
               <span style={{ fontSize: '13px', color: '#4B5563' }}>
                 Write all solutions on your physical answer paper. No digital code submission is collected.
@@ -1535,7 +1587,8 @@ function AssessmentExamPageContent() {
                   border: '1px solid #A7F3D0',
                 }}
               >
-                🔒 Read-Only Question Paper
+                <IntegrityIcon size={13} color="#059669" />
+                <span>Read-Only Question Paper</span>
               </span>
             </div>
           </div>
@@ -1584,7 +1637,9 @@ function AssessmentExamPageContent() {
                 textAlign: 'center',
               }}
             >
-              <div style={{ fontSize: '36px', marginBottom: '12px' }}>⚠️</div>
+              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '12px' }}>
+                <IntegrityIcon size={32} color="#DC2626" />
+              </div>
               <h3 style={{ color: '#DC2626', fontSize: '18px', fontWeight: 800, margin: '0 0 8px' }}>
                 Unable to Load Question Paper
               </h3>
@@ -1748,7 +1803,7 @@ function AssessmentExamPageContent() {
                     }}
                   >
                     <span>Q{secIdx + 1}</span>
-                    {hasAnswer && <span style={{ fontSize: '10.5px', fontWeight: 800 }}>✓</span>}
+                    {hasAnswer && <CheckIcon size={10} color="#166534" />}
                     {!hasAnswer && isMarked && <span style={{ fontSize: '10px' }}>🔖</span>}
                   </button>
                 );
@@ -1831,7 +1886,10 @@ function AssessmentExamPageContent() {
               <span style={{ fontSize: '11px', color: '#D97706', fontWeight: 600 }}>● Saving...</span>
             )}
             {saveStatus[currentQ.question_order] === 'saved' && (
-              <span style={{ fontSize: '11px', color: '#16A34A', fontWeight: 700 }}>✓ Saved</span>
+              <span style={{ fontSize: '11px', color: '#16A34A', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                <CheckIcon size={11} color="#16A34A" />
+                <span>Saved</span>
+              </span>
             )}
             {saveStatus[currentQ.question_order] === 'failed' && (
               <button
@@ -1845,9 +1903,13 @@ function AssessmentExamPageContent() {
                   border: 'none',
                   cursor: 'pointer',
                   textDecoration: 'underline',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
                 }}
               >
-                ✕ Retry Save
+                <CloseIcon size={11} color="#DC2626" />
+                <span>Retry Save</span>
               </button>
             )}
 
@@ -1870,7 +1932,14 @@ function AssessmentExamPageContent() {
                 gap: '4px',
               }}
             >
-              <span>🔖</span>
+              <span
+                style={{
+                  width: '7px',
+                  height: '7px',
+                  borderRadius: '2px',
+                  backgroundColor: markedForLater[currentQ.question_order] ? '#D97706' : '#94A3B8',
+                }}
+              />
               <span>{markedForLater[currentQ.question_order] ? 'Marked' : 'Mark'}</span>
             </button>
 
@@ -1887,9 +1956,13 @@ function AssessmentExamPageContent() {
                 fontSize: '11.5px',
                 fontWeight: 600,
                 cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
               }}
             >
-              ▦ Overview
+              <OverviewIcon size={12} color={codingPaletteOpen ? '#1455D9' : '#334155'} />
+              <span>Overview</span>
             </button>
 
             <div style={{ width: '1px', height: '20px', backgroundColor: '#E2E8F0' }} />
@@ -1943,9 +2016,13 @@ function AssessmentExamPageContent() {
                   fontSize: '12px',
                   fontWeight: 700,
                   cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
                 }}
               >
-                Review &amp; Submit ✓
+                <span>Review &amp; Submit</span>
+                <CheckIcon size={13} color="#FFFFFF" />
               </button>
             )}
           </div>
@@ -2056,6 +2133,11 @@ function AssessmentExamPageContent() {
           )}
         </div>
 
+        {/* Docked Non-Overlapping Sentinel Status Strip for Coding Workbench */}
+        {!isSimulationMode && proctoringSession && (
+          <div>{renderProctoringPanel('strip')}</div>
+        )}
+
         {/* Full-Width Split Coding IDE */}
         <div style={{ flex: 1, minHeight: isCompactExamLayout ? '560px' : 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <CodingPlaygroundPane
@@ -2083,6 +2165,10 @@ function AssessmentExamPageContent() {
           boxSizing: 'border-box',
         }}
       >
+        {isCompactExamLayout && !isSimulationMode && proctoringSession && (
+          <div>{renderProctoringPanel('strip')}</div>
+        )}
+
         {/* ─── COLUMN 1: LEFT SECTION & QUESTION LIST (responsive width) ─ */}
         <aside
           style={{
@@ -2272,10 +2358,17 @@ function AssessmentExamPageContent() {
                           fontWeight: 800,
                         }}
                       >
-                        ✓
+                        <CheckIcon size={10} color="#FFFFFF" />
                       </span>
                     ) : isMarked ? (
-                      <span style={{ fontSize: '13px', color: '#D97706' }}>🔖</span>
+                      <span
+                        style={{
+                          width: '10px',
+                          height: '10px',
+                          borderRadius: '3px',
+                          backgroundColor: '#D97706',
+                        }}
+                      />
                     ) : (
                       <span
                         style={{
@@ -2347,7 +2440,14 @@ function AssessmentExamPageContent() {
               <span>Not Answered</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '11px', color: '#D97706' }}>🔖</span>
+              <span
+                style={{
+                  width: '8px',
+                  height: '8px',
+                  borderRadius: '2px',
+                  backgroundColor: '#D97706',
+                }}
+              />
               <span>Marked for Later</span>
             </div>
           </div>
@@ -2415,8 +2515,9 @@ function AssessmentExamPageContent() {
                   </span>
                 )}
                 {saveStatus[currentQ.question_order] === 'saved' && (
-                  <span style={{ fontSize: '11px', color: '#16A34A', fontWeight: 600 }}>
-                    ✓ Saved
+                  <span style={{ fontSize: '11px', color: '#16A34A', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                    <CheckIcon size={11} color="#16A34A" />
+                    <span>Saved</span>
                   </span>
                 )}
                 {saveStatus[currentQ.question_order] === 'failed' && (
@@ -2747,28 +2848,34 @@ function AssessmentExamPageContent() {
                   boxShadow: '0 4px 10px rgba(22, 163, 74, 0.25)',
                 }}
               >
-                <span>Review & Submit Test</span>
-                <span>✓</span>
+                <span>Review &amp; Submit Test</span>
+                <CheckIcon size={14} color="#FFFFFF" />
               </button>
             )}
           </div>
         </main>
 
-        {/* ─── COLUMN 3: RIGHT PALETTE & OVERVIEW (responsive width) ──── */}
+        {/* ─── COLUMN 3: RIGHT SENTINEL MONITOR, PALETTE & OVERVIEW ──── */}
         <aside
+          data-testid="exam-right-sidebar"
           style={{
-            width: isCompactExamLayout ? '100%' : '236px',
-            minWidth: isCompactExamLayout ? 0 : '236px',
-            maxWidth: isCompactExamLayout ? '100%' : '236px',
+            width: isCompactExamLayout ? '100%' : '244px',
+            minWidth: isCompactExamLayout ? 0 : '244px',
+            maxWidth: isCompactExamLayout ? '100%' : '244px',
             flexShrink: 0,
             display: 'flex',
             flexDirection: 'column',
-            gap: '14px',
-            overflow: isCompactExamLayout ? 'visible' : 'hidden',
+            gap: '12px',
+            overflowY: isCompactExamLayout ? 'visible' : 'auto',
+            overflowX: 'hidden',
           }}
         >
+          {/* Docked Sentinel Camera & Proctoring Monitor (Dedicated Card Above Question Palette) */}
+          {!isCompactExamLayout && renderProctoringPanel('sidebar')}
+
           {/* Card 1: Question Palette */}
           <div
+            data-testid="question-palette-card"
             style={{
               backgroundColor: '#FFFFFF',
               borderRadius: '14px',
@@ -2777,7 +2884,8 @@ function AssessmentExamPageContent() {
               padding: '14px 16px',
               display: 'flex',
               flexDirection: 'column',
-              maxHeight: '380px',
+              flex: isCompactExamLayout ? undefined : '1 1 auto',
+              minHeight: isCompactExamLayout ? undefined : '160px',
             }}
           >
             {/* Header: Title and Grid Icon */}
@@ -2792,7 +2900,7 @@ function AssessmentExamPageContent() {
               <h2 style={{ fontSize: '14px', fontWeight: 800, color: '#0B2E6F', margin: 0 }}>
                 Question Palette
               </h2>
-              <span style={{ fontSize: '14px', color: '#64748B' }}>▦</span>
+              <OverviewIcon size={15} color="#64748B" />
             </div>
 
             {/* Palette Legend */}
@@ -2902,14 +3010,14 @@ function AssessmentExamPageContent() {
                       <span
                         style={{
                           position: 'absolute',
-                          top: '2px',
-                          right: '2px',
-                          fontSize: '8px',
-                          lineHeight: 1,
+                          top: '3px',
+                          right: '3px',
+                          width: '6px',
+                          height: '6px',
+                          borderRadius: '2px',
+                          backgroundColor: '#D97706',
                         }}
-                      >
-                        🔖
-                      </span>
+                      />
                     )}
                   </button>
                 );
@@ -2925,6 +3033,7 @@ function AssessmentExamPageContent() {
               border: '1px solid rgba(245, 184, 61, 0.28)',
               boxShadow: '0 4px 16px -2px rgba(11, 46, 111, 0.05)',
               padding: '14px 16px',
+              flexShrink: 0,
             }}
           >
             {/* Header with Compass/Target icon */}
@@ -2938,18 +3047,17 @@ function AssessmentExamPageContent() {
             >
               <span
                 style={{
-                  width: '20px',
-                  height: '20px',
+                  width: '22px',
+                  height: '22px',
                   borderRadius: '50%',
                   backgroundColor: '#FEF3C7',
                   color: '#B45309',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontSize: '11px',
                 }}
               >
-                🎯
+                <TargetIcon size={13} color="#B45309" />
               </span>
               <h3 style={{ fontSize: '13px', fontWeight: 800, color: '#0B2E6F', margin: 0 }}>
                 Assessment Overview
@@ -2964,7 +3072,9 @@ function AssessmentExamPageContent() {
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748B' }}>
                 <span>Total Marks</span>
-                <strong style={{ color: '#0B2E6F' }}>{attempt?.questions?.length || attempt?.total_questions || 0}</strong>
+                <strong style={{ color: '#0B2E6F' }}>
+                  {(attempt?.questions || []).reduce((acc, q) => acc + (Number(q.marks) || 1), 0) || attempt?.total_questions || 0}
+                </strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748B' }}>
                 <span>Time Duration</span>
@@ -3152,7 +3262,9 @@ function AssessmentExamPageContent() {
               border: '1px solid rgba(245, 184, 61, 0.4)',
             }}
           >
-            <div style={{ fontSize: '38px', marginBottom: '12px' }}>⚠️</div>
+            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '12px' }}>
+              <IntegrityIcon size={36} color="#DC2626" />
+            </div>
             <h3
               style={{
                 fontSize: '18px',
@@ -3256,27 +3368,6 @@ function AssessmentExamPageContent() {
             </p>
           </div>
         </div>
-      )}
-
-      {/* CSL Sentinel Live Proctoring Status Widget (never mounted in admin simulation mode) */}
-      {!isSimulationMode && proctoringSession && (
-        <ProctoringStatusPanel
-          session={proctoringSession}
-          cameraStream={proctoringCamStream}
-          screenStream={proctoringScStream}
-          cameraBypassed={cameraBypassed}
-          cameraRecoveryReason={cameraRecoveryReason}
-          onCameraReconnected={(newStream) => {
-            setProctoringCamStream(newStream);
-            setCameraRecoveryReason('');
-            updateCachedCameraStream(newStream);
-          }}
-          onScreenShareReconnected={(newStream) => {
-            setProctoringScStream(newStream);
-            updateCachedScreenStream(newStream);
-          }}
-          onViolationThresholdExceeded={(reason) => handlePolicyViolationAutoSubmit(reason)}
-        />
       )}
     </div>
   );

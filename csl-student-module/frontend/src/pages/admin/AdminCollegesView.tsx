@@ -531,6 +531,7 @@ export function AdminCollegesView() {
       });
       prependCollegeInCaches(createdCollege);
       setShowCreateModal(false);
+      await handleOpenDetail(createdCollege);
       setCreateForm({
         name: '',
         code: '',
@@ -824,17 +825,18 @@ export function AdminCollegesView() {
                         />
                       </div>
 
-                      {/* View Button */}
+                      {/* Manage Button */}
                       <div style={{ textAlign: 'center' }}>
                         <button
                           onClick={() => handleOpenDetail(col)}
                           className="csl-btn-primary"
+                          title="Manage departments, sections, and college details"
                           style={{
                             padding: '5px 14px',
                             fontSize: '12px',
                           }}
                         >
-                          View
+                          Manage
                         </button>
                       </div>
 
@@ -888,6 +890,13 @@ export function AdminCollegesView() {
                           flexWrap: 'wrap',
                         }}
                       >
+                        <button
+                          onClick={() => handleOpenDetail(col)}
+                          className="csl-btn-secondary"
+                          style={{ padding: '5px 12px', fontSize: '12px', color: tokens.cslBlue, fontWeight: 700 }}
+                        >
+                          Departments &amp; Sections
+                        </button>
                         <button
                           onClick={() => handleOpenEdit(col)}
                           className="csl-btn-secondary"
@@ -1478,7 +1487,7 @@ export function AdminCollegesView() {
                                           style={{ width: '70px', padding: '2px 6px', fontSize: '12px', borderRadius: '4px', border: '1px solid #0D52D6' }}
                                         />
                                         <button type="button" onClick={() => handleSaveSectionRename(dept.id, sec.id)} style={{ fontSize: '11px', fontWeight: 700, color: '#0D52D6', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>Save</button>
-                                        <button type="button" onClick={() => setEditingSectionId(null)} style={{ fontSize: '11px', color: '#64748B', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>✕</button>
+                                        <button type="button" onClick={() => setEditingSectionId(null)} style={{ fontSize: '11px', color: '#64748B', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>Cancel</button>
                                       </>
                                     ) : (
                                       <>
@@ -1490,9 +1499,9 @@ export function AdminCollegesView() {
                                           type="button"
                                           title="Rename section"
                                           onClick={() => { setEditingSectionId(sec.id); setEditingSectionName(sec.name); }}
-                                          style={{ fontSize: '11px', color: '#475569', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
+                                          style={{ fontSize: '11px', fontWeight: 600, color: '#475569', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
                                         >
-                                          ✎
+                                          Rename
                                         </button>
                                         <button
                                           type="button"

@@ -57,10 +57,6 @@ INSTALLED_APPS = [
     'rest_framework',
     'apps.users',
     'apps.auth_api',
-    'apps.skills',
-    'apps.courses',
-    'apps.activities',
-    'apps.performance',
     'apps.assessments',
 ]
 

@@ -46,12 +46,18 @@ class StudentCollegeSectionOptionSerializer(serializers.ModelSerializer):
 
 
 class CandidateRegistrationSerializer(serializers.ModelSerializer):
-    email = serializers.EmailField()
+    email = serializers.EmailField(
+        error_messages={
+            "required": "Student Email is required.",
+            "blank": "Student Email is required.",
+            "invalid": "Please enter a valid email address.",
+        }
+    )
     college = serializers.CharField(required=False, allow_blank=True, default="")
     college_id = serializers.IntegerField(required=False, allow_null=True)
     department_id = serializers.IntegerField(required=False, allow_null=True)
     section_id = serializers.IntegerField(required=False, allow_null=True)
-    phone_number = serializers.CharField(required=False, allow_blank=True, default="9999999999")
+    phone_number = serializers.CharField(required=False, allow_blank=True, default="")
     register_number = serializers.CharField(required=False, allow_blank=True, default="")
     roll_number = serializers.CharField(required=False, allow_blank=True, write_only=True)
     department = serializers.CharField(required=False, allow_blank=True, default="General")
@@ -67,9 +73,13 @@ class CandidateRegistrationSerializer(serializers.ModelSerializer):
             data["register_number"] = data["roll_number"]
         if not data.get("department") and not data.get("department_id"):
             data["department"] = "General"
-        if not data.get("year_of_study"):
+        year_provided_explicit_blank = "year_of_study" in data and not str(data.get("year_of_study") or "").strip()
+        if "year_of_study" not in data:
             data["year_of_study"] = "Final Year"
-        return super().to_internal_value(data)
+        ret = super().to_internal_value(data)
+        if year_provided_explicit_blank:
+            raise serializers.ValidationError({"year_of_study": ["Please select your Year of Study."]})
+        return ret
 
     class Meta:
         model = Candidate
@@ -99,10 +109,17 @@ class CandidateRegistrationSerializer(serializers.ModelSerializer):
         return val
 
     def validate_email(self, value):
-        return value.strip().lower()
+        val = (value or "").strip().lower()
+        if not val:
+            raise serializers.ValidationError("Student Email is required.")
+        return val
 
     def validate_register_number(self, value):
-        val = value.strip().upper()
+        val = (value or "").strip().upper()
+        if not val:
+            raise serializers.ValidationError("Register / Roll Number is required.")
+        if len(val) > 25:
+            raise serializers.ValidationError("Register / Roll Number cannot exceed 25 characters.")
         if len(val) < 2:
             raise serializers.ValidationError("Register number must be at least 2 characters.")
         return val
@@ -110,11 +127,17 @@ class CandidateRegistrationSerializer(serializers.ModelSerializer):
     def validate_phone_number(self, value):
         val = (value or "").strip()
         if not val:
-            raise serializers.ValidationError("Mobile phone number is mandatory.")
+            raise serializers.ValidationError("Please enter a valid 10-digit mobile number.")
         compact = re.sub(r"[\s\-]", "", val)
         if not re.fullmatch(r"\d{10}", compact):
-            raise serializers.ValidationError("Please provide a valid 10-digit mobile phone number.")
+            raise serializers.ValidationError("Please enter a valid 10-digit mobile number.")
         return compact
+
+    def validate_year_of_study(self, value):
+        val = (value or "").strip()
+        if not val:
+            raise serializers.ValidationError("Please select your Year of Study.")
+        return val
 
     def validate_college(self, value):
         return value.strip() if value else ""
@@ -755,6 +778,7 @@ class StudentCandidateAssessmentSerializer(serializers.ModelSerializer):
                 AssessmentAttempt.State.SUBMITTED,
                 AssessmentAttempt.State.TIMED_OUT,
                 AssessmentAttempt.State.FLAGGED_FOR_REVIEW,
+                AssessmentAttempt.State.AUTO_SUBMITTED,
                 AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
             ]
         ).count()

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type FormEvent, type ClipboardEvent } from 'react';
+import { useState, useEffect, useCallback, useRef, type FormEvent, type ClipboardEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import {
@@ -54,28 +54,28 @@ function validateFullName(raw: string): string {
 
 function validateRegisterNumber(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) return 'Please enter your register / roll number.';
-  if (trimmed.length < 2) return 'Register number must be at least 2 characters.';
-  if (trimmed.length > 25) return 'Register number cannot exceed 25 characters.';
+  if (!trimmed) return 'Register / Roll Number is required.';
+  if (trimmed.length < 2) return 'Register / Roll Number must be at least 2 characters.';
+  if (trimmed.length > 25) return 'Register / Roll Number cannot exceed 25 characters.';
   if (!/^[A-Za-z0-9][A-Za-z0-9\s\-_/]*$/.test(trimmed)) {
-    return 'Register / roll number must contain only letters, numbers, hyphens, slashes, or spaces.';
+    return 'Register / Roll Number must contain only letters, numbers, hyphens, slashes, or spaces.';
   }
   return '';
 }
 
 function validateEmail(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) return 'Please enter your college email address.';
-  if (trimmed.length > 254) return 'College email cannot exceed 254 characters.';
-  if (/\s/.test(trimmed)) return 'College email cannot contain spaces.';
+  if (!trimmed) return 'Student Email is required.';
+  if (trimmed.length > 254) return 'Student Email cannot exceed 254 characters.';
+  if (/\s/.test(trimmed)) return 'Student Email cannot contain spaces.';
   const emailPattern = /^[a-zA-Z0-9_\-\.\+]+@[a-zA-Z0-9\-\.]+\.[a-zA-Z0-9\-]+$/;
-  if (!emailPattern.test(trimmed)) return 'Please enter a valid college email address.';
+  if (!emailPattern.test(trimmed)) return 'Please enter a valid email address.';
   return '';
 }
 
 function validateCollege(collegeId?: number, college?: string): string {
   if (!collegeId && (!college || !college.trim())) {
-    return 'Please select your college / institution.';
+    return 'Please select a college or institution from the list.';
   }
   return '';
 }
@@ -93,9 +93,9 @@ export function sanitizeIndianMobileInput(raw: string): string {
 
 export function validateIndianMobile(raw: string): string {
   const digits = (raw || '').replace(/\D/g, '');
-  if (!digits) return 'Mobile phone number is mandatory.';
+  if (!digits) return 'Please enter a valid 10-digit mobile number.';
   if (digits.length !== 10) {
-    return 'Please enter an exact 10-digit Indian mobile number.';
+    return 'Please enter a valid 10-digit mobile number.';
   }
   return '';
 }
@@ -165,6 +165,8 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   const [sections, setSections] = useState<CollegeSectionOption[]>([]);
   const [sectionsLoading, setSectionsLoading] = useState<boolean>(false);
   const [sectionsError, setSectionsError] = useState<string>('');
+  const deptReqIdRef = useRef<number>(0);
+  const sectionReqIdRef = useRef<number>(0);
 
   const [error, setError] = useState<string>('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -366,12 +368,16 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     };
   }, [codeParam, driveParam]);
 
-  // Dependent Department Dropdown: Load whenever college_id changes
+  // Dependent Department Dropdown: Load whenever college_id changes (stale-response guarded)
   useEffect(() => {
     let active = true;
+    const reqId = ++deptReqIdRef.current;
+    sectionReqIdRef.current += 1;
     if (!formData.college_id) {
       setDepartments([]);
       setSections([]);
+      setDepartmentsLoading(false);
+      setSectionsLoading(false);
       setDepartmentsError('');
       setSectionsError('');
       return;
@@ -380,29 +386,32 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     setDepartmentsError('');
     setDepartments([]);
     setSections([]);
+    setSectionsError('');
     getCollegeDepartments(formData.college_id)
       .then((list) => {
-        if (!active) return;
+        if (!active || reqId !== deptReqIdRef.current) return;
         setDepartments(list);
       })
       .catch(() => {
-        if (!active) return;
+        if (!active || reqId !== deptReqIdRef.current) return;
         setDepartments([]);
         setDepartmentsError('Could not load departments for the selected institution.');
       })
       .finally(() => {
-        if (active) setDepartmentsLoading(false);
+        if (active && reqId === deptReqIdRef.current) setDepartmentsLoading(false);
       });
     return () => {
       active = false;
     };
   }, [formData.college_id]);
 
-  // Dependent Section Dropdown: Load whenever department_id changes
+  // Dependent Section Dropdown: Load whenever department_id changes (stale-response guarded)
   useEffect(() => {
     let active = true;
+    const reqId = ++sectionReqIdRef.current;
     if (!formData.department_id) {
       setSections([]);
+      setSectionsLoading(false);
       setSectionsError('');
       return;
     }
@@ -411,16 +420,16 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     setSections([]);
     getDepartmentSections(formData.department_id)
       .then((list) => {
-        if (!active) return;
+        if (!active || reqId !== sectionReqIdRef.current) return;
         setSections(list);
       })
       .catch(() => {
-        if (!active) return;
+        if (!active || reqId !== sectionReqIdRef.current) return;
         setSections([]);
         setSectionsError('Could not load sections for the selected department.');
       })
       .finally(() => {
-        if (active) setSectionsLoading(false);
+        if (active && reqId === sectionReqIdRef.current) setSectionsLoading(false);
       });
     return () => {
       active = false;
@@ -455,9 +464,14 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
       case 'department_id':
       case 'department':
         if (departments.length > 0 && !formData.department_id) {
-          err = 'Please select your department / course.';
+          err = 'Please select a Department.';
         } else if (departments.length === 0 && (!formData.department || formData.department.trim().length < 2)) {
-          err = 'Please enter your department / course.';
+          err = 'Please enter a Department.';
+        }
+        break;
+      case 'year_of_study':
+        if (!formData.year_of_study || !formData.year_of_study.trim()) {
+          err = 'Please select your Year of Study.';
         }
         break;
       case 'section_id':
@@ -590,10 +604,14 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
 
     if (departments.length > 0) {
       if (!formData.department_id) {
-        errors.department_id = 'Please select your department / course.';
+        errors.department_id = 'Please select a Department.';
       }
     } else if (!formData.department || formData.department.trim().length < 2) {
-      errors.department = 'Please enter your department / course.';
+      errors.department = 'Please enter a Department.';
+    }
+
+    if (!formData.year_of_study || !formData.year_of_study.trim()) {
+      errors.year_of_study = 'Please select your Year of Study.';
     }
 
     if (sections.length > 0 && !formData.section_id) {
@@ -679,8 +697,17 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setLoginError('');
-    if (!loginRegNumber.trim() || !loginEmail.trim()) {
-      setLoginError('Both your Register / Roll Number and College Email are required.');
+    if (!loginRegNumber.trim()) {
+      setLoginError('Register / Roll Number is required.');
+      return;
+    }
+    if (!loginEmail.trim()) {
+      setLoginError('Registered College Email is required.');
+      return;
+    }
+    const emailErr = validateEmail(loginEmail);
+    if (emailErr) {
+      setLoginError(emailErr);
       return;
     }
     setLoginLoading(true);
@@ -702,7 +729,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
       const msg =
         err?.response?.data?.detail ||
         err?.response?.data?.error ||
-        'Authentication failed. Please verify your Register Number and Email, or complete new registration.';
+        'The Register / Roll Number and Registered College Email do not match our records.';
       setLoginError(msg);
     } finally {
       setLoginLoading(false);
@@ -712,8 +739,12 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   const handleRecoverySubmit = async (e: FormEvent) => {
     e.preventDefault();
     setRecoveryError('');
-    if (!recoveryRegNumber.trim() || !recoveryVerification.trim()) {
-      setRecoveryError('Both your Register Number and Verification Factor (Email or Mobile Phone) are required.');
+    if (!recoveryRegNumber.trim()) {
+      setRecoveryError('Register / Roll Number is required.');
+      return;
+    }
+    if (!recoveryVerification.trim()) {
+      setRecoveryError('Verification Email or Phone is required.');
       return;
     }
     setRecoveryLoading(true);
@@ -731,7 +762,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
       const msg =
         err?.response?.data?.detail ||
         err?.response?.data?.error ||
-        'Recovery failed. Please check your credentials or contact the assessment proctor.';
+        'The verification details do not match this Register / Roll Number.';
       setRecoveryError(msg);
     } finally {
       setRecoveryLoading(false);
@@ -1121,10 +1152,10 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
           ) : candidateAssessments.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '40px 20px', backgroundColor: '#F8FAFC', borderRadius: '12px', border: '1px dashed #CBD5E1' }}>
               <h3 style={{ fontSize: '16px', fontWeight: 700, color: '#0B2E6F', margin: '0 0 6px 0' }}>
-                No Assessments Assigned
+                No Eligible Assessments Available
               </h3>
               <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '420px', margin: '0 auto 16px' }}>
-                There are currently no active or open assessments enrolled for <strong>{candidateInfo?.college || formData.college}</strong>.
+                No eligible assessment is currently assigned or available for <strong>{candidateInfo?.college || formData.college}</strong>.
               </p>
               <button
                 type="button"
@@ -1139,11 +1170,26 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
             </div>
           ) : (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '14px' }}>
+              {candidateAssessments.every((a) => !a.user_can_attempt) && (
+                <div
+                  role="status"
+                  style={{
+                    backgroundColor: '#FFFBEB',
+                    border: '1px solid #FDE68A',
+                    color: '#92400E',
+                    padding: '10px 14px',
+                    borderRadius: '8px',
+                    fontSize: '13px',
+                  }}
+                >
+                  No eligible assessment is currently assigned or available.
+                </div>
+              )}
               {candidateAssessments.map((assessment) => {
                 const canTake = assessment.user_can_attempt;
                 const hasCompleted =
                   assessment.latest_attempt_id &&
-                  ['SUBMITTED', 'TIMED_OUT', 'FLAGGED_FOR_REVIEW'].includes(assessment.latest_attempt_state || '');
+                  ['SUBMITTED', 'TIMED_OUT', 'FLAGGED_FOR_REVIEW', 'COMPLETED_PENDING_MANUAL_EVALUATION', 'AUTO_SUBMITTED'].includes(assessment.latest_attempt_state || '');
                 return (
                   <div
                     key={assessment.id}
@@ -1962,13 +2008,19 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                         name="year_of_study"
                         value={formData.year_of_study}
                         onChange={handleChange}
-                        style={getInputStyle(false)}
+                        onBlur={() => handleBlur('year_of_study')}
+                        aria-invalid={Boolean(fieldErrors.year_of_study)}
+                        style={getInputStyle(Boolean(fieldErrors.year_of_study))}
                       >
+                        <option value="">Select Year of Study...</option>
                         <option value="1st Year">1st Year</option>
                         <option value="2nd Year">2nd Year</option>
                         <option value="3rd Year">3rd Year</option>
                         <option value="Final Year">Final Year</option>
                       </select>
+                      {fieldErrors.year_of_study && (
+                        <span role="alert" style={fieldErrStyle}>{fieldErrors.year_of_study}</span>
+                      )}
                     </div>
 
                     {/* Dependent Department Dropdown */}
@@ -2128,7 +2180,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                           value={formData.email}
                           onChange={handleChange}
                           onBlur={() => handleBlur('email')}
-                          placeholder="student@college.edu"
+                          placeholder="name@gmail.com"
                           aria-invalid={Boolean(fieldErrors.email)}
                           style={{
                             width: '100%',
@@ -2423,7 +2475,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                     <input
                       id="login_email"
                       type="email"
-                      placeholder="e.g. student@college.edu"
+                      placeholder="e.g. name@gmail.com"
                       value={loginEmail}
                       onChange={(e) => setLoginEmail(e.target.value)}
                       style={{

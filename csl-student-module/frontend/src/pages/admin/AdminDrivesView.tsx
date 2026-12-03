@@ -811,7 +811,7 @@ export function AdminDrivesView({
                     <button
                       type="button"
                       onClick={() => {
-                        const publicUrl = `${window.location.origin}/register?drive=${drive.code}`;
+                        const publicUrl = `${window.location.origin}/assessment/register?drive=${drive.code}`;
                         copyToClipboard(publicUrl, 'Public registration link');
                       }}
                       className="csl-btn-secondary"
@@ -1680,7 +1680,7 @@ export function AdminDrivesView({
                     />
                     <button
                       onClick={() => {
-                        const url = `${window.location.origin}/register?drive=${driveDetail.code}`;
+                        const url = `${window.location.origin}/assessment/register?drive=${driveDetail.code}`;
                         copyToClipboard(url, 'Registration Link');
                       }}
                       className="csl-btn-primary"
@@ -2298,7 +2298,7 @@ export function AdminDrivesView({
                             <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
                               <button
                                 onClick={() => {
-                                  const url = `${window.location.origin}/register?code=${inv.access_code}`;
+                                  const url = `${window.location.origin}/assessment/register?code=${inv.access_code}`;
                                   copyToClipboard(url, 'Invite Link');
                                 }}
                                 style={{

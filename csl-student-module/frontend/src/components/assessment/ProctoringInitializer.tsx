@@ -19,6 +19,11 @@ import {
   getOrInitProctoringSession,
   hasLiveVideoTrack,
 } from '../../utils/proctoringStreamStore';
+import {
+  CheckIcon,
+  IntegrityIcon,
+  OverviewIcon,
+} from '../common/Icons';
 
 export interface ProctoringInitializerProps {
   attemptId: string;
@@ -326,7 +331,14 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
 
       const videoTracks = stream.getVideoTracks();
       if (!videoTracks || videoTracks.length === 0 || videoTracks[0].readyState !== 'live') {
-        throw new Error('No active display video track returned.');
+        stream.getTracks().forEach((t) => t.stop());
+        throw new Error('Please select Entire Screen and start screen sharing to continue.');
+      }
+
+      const trackSettings = videoTracks[0].getSettings?.();
+      if (trackSettings?.displaySurface && trackSettings.displaySurface !== 'monitor') {
+        stream.getTracks().forEach((t) => t.stop());
+        throw new Error('Please select Entire Screen and start screen sharing to continue.');
       }
 
       screenStreamRef.current = stream;
@@ -335,7 +347,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
 
       videoTracks[0].onended = () => {
         setScreenShareStatus('FAILED');
-        setScreenShareError('Screen sharing was stopped or interrupted by the candidate.');
+        setScreenShareError('Please select Entire Screen and start screen sharing to continue.');
       };
 
       // Step 5: Browser Integrity checks (Fullscreen & visibility)
@@ -344,9 +356,9 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
       console.error('Screen sharing permission error:', err);
       setScreenShareStatus('FAILED');
       setScreenShareError(
-        err.name === 'NotAllowedError'
-          ? 'Screen sharing permission was cancelled or denied. Mandatory screen sharing is required.'
-          : err.message || 'Could not initialize screen capture.'
+        err?.name === 'NotAllowedError'
+          ? 'Please select Entire Screen and start screen sharing to continue.'
+          : err?.message || 'Please select Entire Screen and start screen sharing to continue.'
       );
     }
   };
@@ -477,7 +489,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
           </div>
           <h2 style={{ fontSize: '20px', fontWeight: 800, margin: 0 }}>Security Initialization Gate</h2>
         </div>
-        <div style={{ fontSize: '28px' }}>🛡️</div>
+        <IntegrityIcon size={26} color="#FFFFFF" />
       </div>
 
       {/* Main Content Area */}
@@ -529,7 +541,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   gap: '10px',
                 }}
               >
-                <span>⚠️</span>
+                <IntegrityIcon size={16} color="#991B1B" />
                 <span>{cameraError}</span>
               </div>
             )}
@@ -603,7 +615,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   borderRadius: '999px',
                 }}
               >
-                {liveFaceCount === 1 ? '✓ Face Locked' : liveFaceCount === 0 ? 'Searching Face...' : 'Multiple Faces!'}
+                {liveFaceCount === 1 ? 'Face Locked' : liveFaceCount === 0 ? 'Searching Face...' : 'Multiple Faces!'}
               </span>
             </div>
 
@@ -736,9 +748,13 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   color: '#DC2626',
                   borderRadius: '8px',
                   fontSize: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
                 }}
               >
-                ⚠️ {faceEngineError || calibrationError}
+                <IntegrityIcon size={14} color="#DC2626" />
+                <span>{faceEngineError || calibrationError}</span>
               </div>
             )}
           </div>
@@ -765,9 +781,13 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   color: '#991B1B',
                   fontSize: '13px',
                   marginBottom: '20px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
                 }}
               >
-                ⚠️ {sessionError || screenShareError}
+                <IntegrityIcon size={16} color="#991B1B" />
+                <span>{sessionError || screenShareError}</span>
               </div>
             )}
 
@@ -853,13 +873,16 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                     gap: '8px',
                   }}
                 >
-                  {screenShareStatus === 'INITIALIZING'
-                    ? 'Starting Screen Share...'
-                    : sessionInitStatus === 'INITIALIZING'
-                    ? 'Completing Sentinel Handshake...'
-                    : screenShareStatus === 'SUCCESS' && sessionInitStatus === 'FAILED'
-                    ? '🖥️ Re-select Screen & Retry'
-                    : '🖥️ Share Screen & Verify'}
+                  <OverviewIcon size={16} color="#FFFFFF" />
+                  <span>
+                    {screenShareStatus === 'INITIALIZING'
+                      ? 'Starting Screen Share...'
+                      : sessionInitStatus === 'INITIALIZING'
+                      ? 'Completing Sentinel Handshake...'
+                      : screenShareStatus === 'SUCCESS' && sessionInitStatus === 'FAILED'
+                      ? 'Re-select Entire Screen & Retry'
+                      : 'Share Entire Screen & Verify'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -876,14 +899,13 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                 borderRadius: '50%',
                 backgroundColor: '#DCFCE7',
                 color: '#15803D',
-                fontSize: '32px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 margin: '0 auto 16px',
               }}
             >
-              ✓
+              <CheckIcon size={30} color="#15803D" />
             </div>
             <h3 style={{ fontSize: '20px', fontWeight: 800, color: '#0F172A', marginBottom: '8px' }}>
               CSL Sentinel Integrity Checks Passed

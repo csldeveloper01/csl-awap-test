@@ -86,8 +86,14 @@ test('Registration UI preserves mockup features, removes Drive Link clutter, and
   assert.match(regSource, /navigate\('\/assessment\/select'\)/);
   assert.match(regSource, /navigate\(`\/assessment\/instructions\?assessment=\$\{single\.id\}`\)/);
 
-  // App router & Sign-In token saving
+  // App router & Sign-In token saving + FRD stabilization assertions
   assert.match(appSource, /path="\/assessment\/select"/);
   assert.match(appSource, /path="\/assessment\/exam\/:attemptId"/);
+  assert.doesNotMatch(appSource, /path="\/login"/);
+  assert.doesNotMatch(appSource, /path="\/student"/);
+  assert.match(regSource, /placeholder="name@gmail\.com"/);
+  assert.match(regSource, /deptReqIdRef\.current/);
+  assert.match(regSource, /sectionReqIdRef\.current/);
+  assert.match(regSource, /The verification details do not match this Register \/ Roll Number\./);
   assert.match(apiSource, /res\.data\.assessment_token \|\| res\.data\.token/);
 });

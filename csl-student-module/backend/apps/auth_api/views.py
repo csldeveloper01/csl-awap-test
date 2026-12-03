@@ -1,30 +1,13 @@
 from django.contrib.auth import authenticate, login, logout, get_user_model
+from django.db.models import Q
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
 
-from .serializers import RegisterSerializer, LoginSerializer
+from .serializers import LoginSerializer
 
 User = get_user_model()
-
-
-class RegisterView(APIView):
-    permission_classes = [AllowAny]
-
-    def post(self, request):
-        serializer = RegisterSerializer(data=request.data)
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-
-        serializer.save()
-        return Response(
-            {"message": "Registration submitted. Awaiting admin approval."},
-            status=status.HTTP_201_CREATED,
-        )
-
-
-from django.db.models import Q
 
 
 class LoginView(APIView):
@@ -38,7 +21,6 @@ class LoginView(APIView):
         raw_identifier = str(serializer.validated_data["email"]).strip()
         password = serializer.validated_data["password"]
 
-        # Check if user exists (case-insensitive email or username match)
         user_obj = User.objects.filter(
             Q(email__iexact=raw_identifier) | Q(username__iexact=raw_identifier)
         ).first()
@@ -49,7 +31,6 @@ class LoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        # Staff, superusers, and administrators are never blocked by student PENDING status
         is_admin_account = bool(
             user_obj.is_staff or user_obj.is_superuser or user_obj.role == User.Role.ADMIN
         )
@@ -66,7 +47,6 @@ class LoginView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Authenticate using canonical email then username fallback
         user = authenticate(request, username=user_obj.email, password=password)
         if user is None and user_obj.username and user_obj.username != user_obj.email:
             user = authenticate(request, username=user_obj.username, password=password)
@@ -79,7 +59,6 @@ class LoginView(APIView):
 
         login(request, user)
 
-        # Ensure session is committed and has key
         if not request.session.session_key:
             request.session.save()
 

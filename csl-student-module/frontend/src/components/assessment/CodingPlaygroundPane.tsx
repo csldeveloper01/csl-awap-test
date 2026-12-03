@@ -24,6 +24,13 @@ import type {
   BrowserRuntimeState,
   SampleSuiteExecutionResult,
 } from '../../utils/codeExecution/types';
+import {
+  CheckIcon,
+  ClockIcon,
+  CloseIcon,
+  IntegrityIcon,
+  TerminalIcon,
+} from '../common/Icons';
 
 interface CodingPlaygroundPaneProps {
   attemptId: string;
@@ -520,6 +527,13 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
 
     try {
       // Steps 4–9: Execute configured test-case suite in browser worker & calculate bounded score
+      if (configuredCases.length > 0 && !sharedBrowserExecutionAdapter.isBrowserExecutionSupported(language)) {
+        setSubmitError(
+          `Browser execution runtime is unavailable for ${formatLanguageLabel(language)}. Please select Python or Java to run and submit.`
+        );
+        return;
+      }
+
       if (configuredCases.length > 0 && sharedBrowserExecutionAdapter.isBrowserExecutionSupported(language)) {
         const pipelineRes = await sharedBrowserExecutionAdapter.evaluateTestCases(
           {
@@ -544,6 +558,17 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
           questionComparisonMode,
           questionMaxMarks
         );
+
+        if (
+          pipelineRes.overallStatus === 'RUNTIME_LOAD_ERROR' ||
+          pipelineRes.overallStatus === 'BROWSER_RUNTIME_UNSUPPORTED'
+        ) {
+          setSubmitError(
+            pipelineRes.compilationErrors ||
+              `The ${formatLanguageLabel(language)} browser execution runtime failed to initialize. Your draft is saved locally; please retry shortly.`
+          );
+          return;
+        }
 
         engineVersion = pipelineRes.engineVersion;
         evalStatusForMeta = pipelineRes.overallStatus;
@@ -782,11 +807,11 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                  <span>⏱</span> Time Limit: <strong style={{ color: t.textSecondary }}>{details?.time_limit_seconds || 2.0}s</strong>
+                  <ClockIcon size={12} color={t.textMuted} /> Time Limit: <strong style={{ color: t.textSecondary }}>{details?.time_limit_seconds || 2.0}s</strong>
                 </span>
                 <span style={{ color: t.borderStrong }}>•</span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                  <span>💾</span> Memory: <strong style={{ color: t.textSecondary }}>{details?.memory_limit_mb || 256} MB</strong>
+                  <TerminalIcon size={12} color={t.textMuted} /> Memory: <strong style={{ color: t.textSecondary }}>{details?.memory_limit_mb || 256} MB</strong>
                 </span>
                 <span style={{ color: t.borderStrong }}>•</span>
                 <span
@@ -1202,23 +1227,23 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                 >
                   {isPythonSelected
                     ? runtimeState === 'LOADING_RUNTIME'
-                      ? '⏳ Loading Python 3...'
+                      ? 'Loading Python 3...'
                       : runtimeState === 'READY'
-                      ? '● Python 3 Ready'
+                      ? 'Python 3 Ready'
                       : runtimeState === 'EXECUTING'
-                      ? '⚡ Running Python...'
+                      ? 'Running Python...'
                       : runtimeState === 'ERROR'
-                      ? '⚠ Runtime Error'
-                      : '● Python 3 Worker'
+                      ? 'Runtime Error'
+                      : 'Python 3 Worker'
                     : runtimeState === 'LOADING_RUNTIME'
-                    ? '⏳ Loading Java (TeaVM)...'
+                    ? 'Loading Java (TeaVM)...'
                     : runtimeState === 'READY'
-                    ? '● Java Browser Ready'
+                    ? 'Java Browser Ready'
                     : runtimeState === 'EXECUTING'
-                    ? '⚡ Compiling & Running Java...'
+                    ? 'Compiling & Running Java...'
                     : runtimeState === 'ERROR'
-                    ? '⚠ Java Load Error'
-                    : '● Java Worker'}
+                    ? 'Java Load Error'
+                    : 'Java Worker'}
                 </span>
               )}
 
@@ -1238,7 +1263,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                ✨ Format
+                Format
               </button>
 
               <button
@@ -1256,7 +1281,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                ↺ Reset
+                Reset
               </button>
 
               <button
@@ -1275,7 +1300,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                {ideDark ? '☀ Light IDE' : '☾ Dark IDE'}
+                {ideDark ? 'Light IDE' : 'Dark IDE'}
               </button>
 
               {!isCompactViewport && (
@@ -1295,7 +1320,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                     cursor: 'pointer',
                   }}
                 >
-                  {maximizedPane === 'editor' ? '↙ Split' : '⛶ Focus'}
+                  {maximizedPane === 'editor' ? 'Split' : 'Focus'}
                 </button>
               )}
             </div>
@@ -1317,7 +1342,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                     cursor: 'pointer',
                   }}
                 >
-                  ■ Stop
+                  Stop
                 </button>
               )}
 
@@ -1348,8 +1373,8 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                 {isRunning
                   ? 'Running...'
                   : activeConsoleTab === 'custom'
-                  ? '▶ Run Custom'
-                  : '▶ Run Code'}
+                  ? 'Run Custom'
+                  : 'Run Code'}
               </button>
 
               <button
@@ -1357,7 +1382,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                 data-testid="coding-submit-btn"
                 onClick={handleSubmit}
                 disabled={isRunning || isSubmitting}
-                title="Submit Solution for Grading (Ctrl+Shift+Enter)"
+                title="Submit Solution for Evaluation (Ctrl+Shift+Enter)"
                 style={{
                   backgroundColor: isSubmitting ? '#64748B' : t.accentBlue,
                   color: '#FFFFFF',
@@ -1367,10 +1392,14 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                   fontSize: '12px',
                   fontWeight: 700,
                   cursor: isSubmitting ? 'not-allowed' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
                   boxShadow: isSubmitting ? 'none' : '0 2px 6px rgba(20, 85, 217, 0.25)',
                 }}
               >
-                {isSubmitting ? 'Grading...' : '✓ Submit Solution'}
+                {!isSubmitting && <CheckIcon size={13} color="#FFFFFF" />}
+                <span>{isSubmitting ? 'Submitting...' : 'Submit Solution'}</span>
               </button>
             </div>
           </div>
@@ -1577,7 +1606,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                     cursor: 'pointer',
                   }}
                 >
-                  {consoleOpen ? '▾ Collapse' : '▴ Expand'}
+                  {consoleOpen ? 'Collapse' : 'Expand'}
                 </button>
               </div>
             </div>
@@ -1693,7 +1722,9 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                                 }}
                               >
                                 {matchedRes && (
-                                  <span>{matchedRes.passed ? '✓' : '✗'}</span>
+                                  matchedRes.passed
+                                    ? <CheckIcon size={12} color={t.successText} />
+                                    : <CloseIcon size={12} color={t.dangerText} />
                                 )}
                                 <span>Case {idx + 1}</span>
                               </button>
@@ -1739,8 +1770,13 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                                     color: matchedRes.passed ? t.successText : t.dangerText,
                                   }}
                                 >
-                                  <span>
-                                    Case {activeSampleIdx + 1}: {matchedRes.passed ? '✓ PASSED' : `✗ ${matchedRes.status}`}
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                    {matchedRes.passed
+                                      ? <CheckIcon size={13} color={t.successText} />
+                                      : <CloseIcon size={13} color={t.dangerText} />}
+                                    <span>
+                                      Case {activeSampleIdx + 1}: {matchedRes.passed ? 'PASSED' : matchedRes.status}
+                                    </span>
                                   </span>
                                   <span>{matchedRes.executionTimeMs.toFixed(1)} ms</span>
                                 </div>
@@ -1838,7 +1874,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                           cursor: 'pointer',
                         }}
                       >
-                        ▶ Execute with Input
+                        Execute with Input
                       </button>
                     </div>
                     <textarea
@@ -2044,8 +2080,9 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                           }}
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                            <div style={{ fontSize: '13.5px', fontWeight: 800 }}>
-                              ✓ Submission Received — Pending Manual Evaluation
+                            <div style={{ fontSize: '13.5px', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              <CheckIcon size={15} color={t.successText} />
+                              <span>Solution submitted successfully.</span>
                             </div>
                             <span
                               style={{
@@ -2053,12 +2090,24 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                                 fontWeight: 700,
                                 padding: '2px 8px',
                                 borderRadius: '9999px',
-                                backgroundColor: t.warnBg,
-                                color: t.warnText,
-                                border: `1px solid ${t.warnBorder}`,
+                                backgroundColor:
+                                  submitResult.review_status === 'AUTO_BROWSER_EVALUATED'
+                                    ? t.accentBlueSoft
+                                    : t.warnBg,
+                                color:
+                                  submitResult.review_status === 'AUTO_BROWSER_EVALUATED'
+                                    ? t.accentBlueText
+                                    : t.warnText,
+                                border: `1px solid ${
+                                  submitResult.review_status === 'AUTO_BROWSER_EVALUATED'
+                                    ? t.border
+                                    : t.warnBorder
+                                }`,
                               }}
                             >
-                              {submitResult.review_status || submitResult.status || 'PENDING_REVIEW'}
+                              {submitResult.review_status === 'AUTO_BROWSER_EVALUATED'
+                                ? 'Browser Evaluated (Pending Official Verification)'
+                                : 'Pending Manual Evaluation'}
                             </span>
                           </div>
                           <div style={{ fontSize: '12px', marginTop: '6px', color: t.textSecondary }}>
@@ -2166,7 +2215,9 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
               boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
             }}
           >
-            <div style={{ fontSize: '36px', marginBottom: '12px' }}>🛡️</div>
+            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '12px' }}>
+              <IntegrityIcon size={32} color={t.dangerText} />
+            </div>
             <span
               style={{
                 display: 'inline-block',

@@ -117,7 +117,7 @@ class Phase22WorkflowTests(TestCase):
         # Check resolve access code endpoint
         resolve_res = self.client.post("/api/assessment/resolve-code/", {"code": "EXEC2026"})
         self.assertEqual(resolve_res.status_code, status.HTTP_200_OK)
-        self.assertEqual(resolve_res.data["type"], "DRIVE")
+        self.assertEqual(resolve_res.data["type"], "DRIVE_INVITATION")
         self.assertEqual(resolve_res.data["drive_code"], "DRV-EXEC")
 
         # Exceed usage limit

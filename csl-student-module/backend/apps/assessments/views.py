@@ -311,13 +311,18 @@ class StudentAttemptRecoveryView(APIView):
         verification_val = (request.data.get("verification_factor") or request.data.get("email") or request.data.get("phone_number") or "").strip().lower()
         attempt_id = request.data.get("attempt_id")
 
-        if not reg_no or not verification_val:
+        if not reg_no:
             return Response(
-                {"detail": "Register number and verification factor (email or phone) are both required for recovery."},
+                {"detail": "Register / Roll Number is required.", "register_number": ["Register / Roll Number is required."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not verification_val:
+            return Response(
+                {"detail": "Verification Email or Phone is required.", "verification_factor": ["Verification Email or Phone is required."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Match candidate
+        # Match candidate (non-enumerating error on unknown or mismatched verification details)
         from django.db.models import Q
         candidate = Candidate.objects.filter(
             register_number__iexact=reg_no
@@ -338,13 +343,9 @@ class StudentAttemptRecoveryView(APIView):
                         {"detail": "Your candidate profile has been deactivated. Please contact your administrator."},
                         status=status.HTTP_403_FORBIDDEN,
                     )
-                return Response(
-                    {"detail": f"Verification factor does not match our records for register number '{reg_no}'. Please check your registered email or phone."},
-                    status=status.HTTP_401_UNAUTHORIZED,
-                )
             return Response(
-                {"detail": f"No candidate found with register number '{reg_no}'. Please check your registration number or register first."},
-                status=status.HTTP_404_NOT_FOUND,
+                {"detail": "The verification details do not match this Register / Roll Number."},
+                status=status.HTTP_401_UNAUTHORIZED,
             )
 
         if candidate.is_simulation:
@@ -685,7 +686,7 @@ class CandidateRegisterView(APIView):
 
         if not college_obj:
             return Response(
-                {"college": ["Please select a valid institution from the list."]},
+                {"college": ["Please select a college or institution from the list."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -707,7 +708,7 @@ class CandidateRegisterView(APIView):
         else:
             if college_obj.departments.filter(is_active=True).exists():
                 return Response(
-                    {"department_id": ["Please select an active department / course for your college."]},
+                    {"department_id": ["Please select a Department."]},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             resolved_dept_name = raw_dept_name or "General"
@@ -897,6 +898,8 @@ class CandidateRegisterView(APIView):
                             AssessmentAttempt.State.SUBMITTED,
                             AssessmentAttempt.State.TIMED_OUT,
                             AssessmentAttempt.State.FLAGGED_FOR_REVIEW,
+                            AssessmentAttempt.State.AUTO_SUBMITTED,
+                            AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
                         ],
                     )
                     already_completed = completed_attempts.count() >= target_assessment.max_attempts
@@ -912,6 +915,8 @@ class CandidateRegisterView(APIView):
                                     AssessmentAttempt.State.SUBMITTED,
                                     AssessmentAttempt.State.TIMED_OUT,
                                     AssessmentAttempt.State.FLAGGED_FOR_REVIEW,
+                                    AssessmentAttempt.State.AUTO_SUBMITTED,
+                                    AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
                                 ],
                             ).count()
                             if done_count < a.max_attempts:
@@ -2632,8 +2637,8 @@ class CandidateLoginView(APIView):
             cand_by_reg = Candidate.objects.filter(register_number__iexact=raw_reg).first()
             if not cand_by_reg:
                 return Response(
-                    {"detail": f"No candidate record found matching '{raw_reg}'. Please register first if you are a new candidate."},
-                    status=status.HTTP_404_NOT_FOUND,
+                    {"detail": "The Register / Roll Number and Registered College Email do not match our records."},
+                    status=status.HTTP_401_UNAUTHORIZED,
                 )
             if cand_by_reg.is_simulation:
                 return Response(
@@ -2647,7 +2652,7 @@ class CandidateLoginView(APIView):
                 )
             if (cand_by_reg.email or "").strip().lower() != raw_email:
                 return Response(
-                    {"detail": "Registered college email does not match this Register / Roll Number."},
+                    {"detail": "The Register / Roll Number and Registered College Email do not match our records."},
                     status=status.HTTP_401_UNAUTHORIZED,
                 )
             cand = cand_by_reg

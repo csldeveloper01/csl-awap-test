@@ -15,6 +15,13 @@ import {
 } from '../../utils/deviceCheck';
 import { ProctoringInitializer } from '../../components/assessment/ProctoringInitializer';
 import { setProctoringStreams } from '../../utils/proctoringStreamStore';
+import {
+  CheckIcon,
+  CloseIcon,
+  IntegrityIcon,
+  OverviewIcon,
+  TerminalIcon,
+} from '../../components/common/Icons';
 
 export function AssessmentInstructionsPage() {
   const navigate = useNavigate();
@@ -155,6 +162,16 @@ export function AssessmentInstructionsPage() {
     if (loading) return;
     setError('');
 
+    if (!eligibleAssessments.length && !selectedAssessment) {
+      setError('No eligible assessment is currently assigned or available.');
+      return;
+    }
+
+    if (!rulesAcknowledged) {
+      setError('Please read and accept the assessment instructions, timing constraints, and academic integrity policies to continue.');
+      return;
+    }
+
     // Re-verify device and viewport eligibility
     const currentCheck = checkDeviceEligibility();
     if (!currentCheck.eligible) {
@@ -258,11 +275,10 @@ export function AssessmentInstructionsPage() {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              fontSize: '30px',
               margin: '0 auto 20px',
             }}
           >
-            💻
+            <TerminalIcon size={28} color="#0B2E6F" />
           </div>
           <span
             style={{
@@ -278,7 +294,7 @@ export function AssessmentInstructionsPage() {
               marginBottom: '12px',
             }}
           >
-            CSL Skill Matrix — Laptop Required
+            CSL Assessment Portal — Laptop Required
           </span>
           <h1
             style={{
@@ -365,7 +381,7 @@ export function AssessmentInstructionsPage() {
               margin: '0 auto 20px',
             }}
           >
-            🖥️
+            <OverviewIcon size={28} color="#0B2E6F" />
           </div>
           <span
             style={{
@@ -516,6 +532,59 @@ export function AssessmentInstructionsPage() {
           }}
           onCancel={() => setShowProctoringGate(false)}
         />
+      </div>
+    );
+  }
+
+  if (eligibleAssessments.length === 0) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          backgroundColor: 'var(--csl-bg-canvas)',
+          padding: '36px 16px',
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          fontFamily: "'Inter', system-ui, sans-serif",
+        }}
+      >
+        <div
+          className="csl-card"
+          style={{
+            maxWidth: '520px',
+            width: '100%',
+            borderRadius: '16px',
+            padding: '32px',
+            textAlign: 'center',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '14px' }}>
+            <IntegrityIcon size={32} color="#B45309" />
+          </div>
+          <h2 style={{ fontSize: '18px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 8px 0' }}>
+            No Eligible Assessment Found
+          </h2>
+          <p style={{ fontSize: '13.5px', color: '#64748B', lineHeight: 1.55, margin: '0 0 20px 0' }}>
+            No eligible assessment is currently assigned or available for {candidateCollege || 'your account'}.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/assessment/register')}
+            style={{
+              padding: '10px 20px',
+              backgroundColor: '#0D52D6',
+              color: '#FFFFFF',
+              borderRadius: '8px',
+              border: 'none',
+              fontSize: '13.5px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Return to Registration Portal
+          </button>
+        </div>
       </div>
     );
   }
@@ -672,6 +741,7 @@ export function AssessmentInstructionsPage() {
 
         {error && (
           <div
+            role="alert"
             style={{
               backgroundColor: '#FEE2E2',
               border: '1px solid #FECACA',
@@ -680,9 +750,13 @@ export function AssessmentInstructionsPage() {
               borderRadius: '8px',
               fontSize: '13px',
               marginBottom: '20px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
             }}
           >
-            ⚠️ {error}
+            <IntegrityIcon size={16} color="#991B1B" />
+            <span>{error}</span>
           </div>
         )}
 
@@ -708,7 +782,7 @@ export function AssessmentInstructionsPage() {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                  <span style={{ fontSize: '20px' }}>🚫</span>
+                  <CloseIcon size={16} color="#991B1B" />
                   <strong style={{ fontSize: '13px', color: '#991B1B' }}>Secondary Monitors & Displays</strong>
                 </div>
                 <p style={{ fontSize: '12px', color: '#7F1D1D', margin: 0, lineHeight: 1.4 }}>
@@ -725,7 +799,7 @@ export function AssessmentInstructionsPage() {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                  <span style={{ fontSize: '20px' }}>🚫</span>
+                  <CloseIcon size={16} color="#991B1B" />
                   <strong style={{ fontSize: '13px', color: '#991B1B' }}>Headphones & Earbuds</strong>
                 </div>
                 <p style={{ fontSize: '12px', color: '#7F1D1D', margin: 0, lineHeight: 1.4 }}>
@@ -742,7 +816,7 @@ export function AssessmentInstructionsPage() {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                  <span style={{ fontSize: '20px' }}>🚫</span>
+                  <CloseIcon size={16} color="#991B1B" />
                   <strong style={{ fontSize: '13px', color: '#991B1B' }}>Smartwatches & Wearables</strong>
                 </div>
                 <p style={{ fontSize: '12px', color: '#7F1D1D', margin: 0, lineHeight: 1.4 }}>
@@ -759,7 +833,7 @@ export function AssessmentInstructionsPage() {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                  <span style={{ fontSize: '20px' }}>🚫</span>
+                  <CloseIcon size={16} color="#991B1B" />
                   <strong style={{ fontSize: '13px', color: '#991B1B' }}>Mobile Phones & Reference Notes</strong>
                 </div>
                 <p style={{ fontSize: '12px', color: '#7F1D1D', margin: 0, lineHeight: 1.4 }}>
@@ -781,7 +855,10 @@ export function AssessmentInstructionsPage() {
                 <input
                   type="checkbox"
                   checked={devicesAcknowledged}
-                  onChange={(e) => setDevicesAcknowledged(e.target.checked)}
+                  onChange={(e) => {
+                    setDevicesAcknowledged(e.target.checked);
+                    if (e.target.checked && error) setError('');
+                  }}
                   style={{ width: '18px', height: '18px', accentColor: '#0D52D6', cursor: 'pointer', marginTop: '2px' }}
                 />
                 <span style={{ fontSize: '13px', color: '#1E293B', fontWeight: 600, lineHeight: 1.5 }}>
@@ -793,20 +870,26 @@ export function AssessmentInstructionsPage() {
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button
                 type="button"
-                onClick={() => setCurrentSlide(2)}
-                disabled={!devicesAcknowledged}
+                onClick={() => {
+                  if (!devicesAcknowledged) {
+                    setError('Please confirm that your testing desk is clear of external devices before proceeding.');
+                    return;
+                  }
+                  setError('');
+                  setCurrentSlide(2);
+                }}
                 style={{
-                  backgroundColor: devicesAcknowledged ? '#0D52D6' : '#94A3B8',
+                  backgroundColor: devicesAcknowledged ? '#0D52D6' : '#64748B',
                   color: '#FFFFFF',
                   padding: '12px 24px',
                   borderRadius: '10px',
                   border: 'none',
                   fontSize: '14px',
                   fontWeight: 700,
-                  cursor: devicesAcknowledged ? 'pointer' : 'not-allowed',
+                  cursor: 'pointer',
                 }}
               >
-                Next: System Readiness & Rules →
+                Next: System Readiness &amp; Rules →
               </button>
             </div>
           </div>
@@ -902,7 +985,7 @@ export function AssessmentInstructionsPage() {
               >
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '16px' }}>⛶</span>
+                    <OverviewIcon size={16} color="#0D52D6" />
                     <strong style={{ fontSize: '13px', color: '#0F172A' }}>Browser Fullscreen &amp; Sentinel Readiness</strong>
                     <span
                       style={{
@@ -912,9 +995,13 @@ export function AssessmentInstructionsPage() {
                         backgroundColor: fullscreenVerified ? '#DCFCE7' : '#FEE2E2',
                         padding: '2px 8px',
                         borderRadius: '4px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
                       }}
                     >
-                      {fullscreenVerified ? 'Ready ✓' : 'Unavailable'}
+                      {fullscreenVerified && <CheckIcon size={12} color="#15803D" />}
+                      <span>{fullscreenVerified ? 'Ready' : 'Unavailable'}</span>
                     </span>
                   </div>
                   <p style={{ fontSize: '12px', color: '#64748B', margin: '4px 0 0 0' }}>
@@ -933,7 +1020,7 @@ export function AssessmentInstructionsPage() {
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                    <span style={{ fontSize: '16px' }}>🛡️</span>
+                    <IntegrityIcon size={16} color="#15803D" />
                     <strong style={{ fontSize: '13px', color: '#15803D' }}>Admin Camera Bypass Granted</strong>
                   </div>
                   <p style={{ fontSize: '12px', color: '#166534', margin: 0, lineHeight: 1.5 }}>
@@ -957,7 +1044,7 @@ export function AssessmentInstructionsPage() {
                 >
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <span style={{ fontSize: '16px' }}>🛡️</span>
+                      <IntegrityIcon size={16} color="#92400E" />
                       <strong style={{ fontSize: '13px', color: '#92400E' }}>Safe Exam Browser (SEB) Required</strong>
                     </div>
                     <p style={{ fontSize: '12px', color: '#B45309', margin: '4px 0 0 0' }}>
@@ -999,7 +1086,10 @@ export function AssessmentInstructionsPage() {
                 <input
                   type="checkbox"
                   checked={rulesAcknowledged}
-                  onChange={(e) => setRulesAcknowledged(e.target.checked)}
+                  onChange={(e) => {
+                    setRulesAcknowledged(e.target.checked);
+                    if (e.target.checked && error) setError('');
+                  }}
                   style={{ width: '18px', height: '18px', accentColor: '#0D52D6', cursor: 'pointer', marginTop: '2px' }}
                 />
                 <span style={{ fontSize: '13px', color: '#1E293B', fontWeight: 600, lineHeight: 1.5 }}>
@@ -1011,7 +1101,10 @@ export function AssessmentInstructionsPage() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <button
                 type="button"
-                onClick={() => setCurrentSlide(1)}
+                onClick={() => {
+                  setError('');
+                  setCurrentSlide(1);
+                }}
                 disabled={loading}
                 style={{
                   backgroundColor: '#F1F5F9',
@@ -1030,16 +1123,16 @@ export function AssessmentInstructionsPage() {
               <button
                 type="button"
                 onClick={handleStart}
-                disabled={loading || !rulesAcknowledged || !fullscreenVerified}
+                disabled={loading || !fullscreenVerified}
                 style={{
-                  backgroundColor: !loading && rulesAcknowledged && fullscreenVerified ? '#0D52D6' : '#94A3B8',
+                  backgroundColor: !loading && rulesAcknowledged && fullscreenVerified ? '#0D52D6' : '#64748B',
                   color: '#FFFFFF',
                   padding: '14px 28px',
                   borderRadius: '10px',
                   border: 'none',
                   fontSize: '14px',
                   fontWeight: 800,
-                  cursor: !loading && rulesAcknowledged && fullscreenVerified ? 'pointer' : 'not-allowed',
+                  cursor: !loading && fullscreenVerified ? 'pointer' : 'not-allowed',
                   boxShadow: !loading && rulesAcknowledged && fullscreenVerified ? '0 4px 14px rgba(13,82,214,0.3)' : 'none',
                 }}
               >
