@@ -12,6 +12,7 @@ import {
   normalizeCanonicalLanguage,
   sharedBrowserExecutionAdapter,
 } from '../../utils/codeExecution/BrowserCodeExecutionAdapter';
+import { formatSourceCode } from '../../utils/codeExecution/codeFormatter';
 import {
   buildCodingDraftKey,
   loadCodingDraft,
@@ -187,7 +188,20 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
   const [customRunResult, setCustomRunResult] = useState<BrowserExecutionResult | null>(null);
   const [sampleSuiteResult, setSampleSuiteResult] = useState<SampleSuiteExecutionResult | null>(null);
   const [lastRunKind, setLastRunKind] = useState<'custom' | 'sample' | null>(null);
+  const [formatFeedback, setFormatFeedback] = useState<string>('');
+  const formatFeedbackTimerRef = useRef<number | null>(null);
+  const formatterDisposablesRef = useRef<Array<{ dispose?: () => void }>>([]);
   const inFlightSubmitRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    return () => {
+      if (formatFeedbackTimerRef.current !== null) {
+        window.clearTimeout(formatFeedbackTimerRef.current);
+      }
+      formatterDisposablesRef.current.forEach((d) => d?.dispose?.());
+      formatterDisposablesRef.current = [];
+    };
+  }, []);
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitResult, setSubmitResult] = useState<CodeSubmitResult | null>(null);
@@ -199,6 +213,19 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
   const editorRef = useRef<{
     layout: () => void;
     getAction?: (id: string) => { run?: () => Promise<void> | void } | null;
+    getModel?: () => {
+      getValue?: () => string;
+      getFullModelRange?: () => unknown;
+      getLineCount?: () => number;
+      getLineMaxColumn?: (lineNumber: number) => number;
+    } | null;
+    getPosition?: () => { lineNumber: number; column: number } | null;
+    setPosition?: (pos: { lineNumber: number; column: number }) => void;
+    getScrollTop?: () => number;
+    setScrollTop?: (scrollTop: number) => void;
+    pushUndoStop?: () => void;
+    executeEdits?: (source: string, edits: Array<{ range: unknown; text: string }>) => boolean;
+    focus?: () => void;
   } | null>(null);
   const runShortcutRef = useRef<() => void>(() => {});
   const submitShortcutRef = useRef<() => void>(() => {});
@@ -282,6 +309,29 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
 
   const handleEditorDidMount = (editor: any, monaco: any) => {
     editorRef.current = editor;
+
+    // Register real Python & Java document formatting providers so Shift+Alt+F and Format button both work
+    try {
+      formatterDisposablesRef.current.forEach((d) => d?.dispose?.());
+      formatterDisposablesRef.current = (['python', 'java'] as const).map((langId) =>
+        monaco.languages.registerDocumentFormattingEditProvider(langId, {
+          provideDocumentFormattingEdits(model: any) {
+            const raw = model.getValue();
+            const res = formatSourceCode(raw, langId);
+            if (!res.supported || !res.changed) return [];
+            return [
+              {
+                range: model.getFullModelRange(),
+                text: res.formatted,
+              },
+            ];
+          },
+        })
+      );
+    } catch {
+      // Fallback handled directly by handleFormatCode
+    }
+
     editor.onKeyDown((e: any) => {
       const isPaste =
         ((e.ctrlKey || e.metaKey) && (e.keyCode === monaco.KeyCode.KeyV || e.code === 'KeyV')) ||
@@ -672,14 +722,77 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
       ? { bg: t.warnBg, text: t.warnText, border: t.warnBorder }
       : { bg: t.successBg, text: t.successText, border: t.successBorder };
 
+  const showTransientFormatFeedback = (label: string) => {
+    setFormatFeedback(label);
+    if (formatFeedbackTimerRef.current !== null) {
+      window.clearTimeout(formatFeedbackTimerRef.current);
+    }
+    formatFeedbackTimerRef.current = window.setTimeout(() => {
+      setFormatFeedback('');
+      formatFeedbackTimerRef.current = null;
+    }, 1800);
+  };
+
   const handleFormatCode = () => {
     try {
-      const action = editorRef.current?.getAction?.('editor.action.formatDocument');
-      if (action && typeof action.run === 'function') {
-        void action.run();
+      const editor = editorRef.current;
+      const model = editor?.getModel?.();
+      const currentValue = typeof model?.getValue === 'function' ? model.getValue() : sourceCode;
+      const canonical = normalizeCanonicalLanguage(language);
+      const res = formatSourceCode(currentValue, canonical);
+
+      if (res.empty) {
+        showTransientFormatFeedback('Editor Empty');
+        return;
       }
+
+      if (!res.supported) {
+        const action = editor?.getAction?.('editor.action.formatDocument');
+        if (action && typeof action.run === 'function') {
+          void action.run();
+          showTransientFormatFeedback('Formatted');
+        } else {
+          showTransientFormatFeedback('Unavailable');
+        }
+        return;
+      }
+
+      if (!res.changed) {
+        showTransientFormatFeedback('Clean');
+        return;
+      }
+
+      if (editor && model?.getFullModelRange) {
+        const prevPos = editor.getPosition?.();
+        const prevScrollTop = editor.getScrollTop?.();
+        editor.pushUndoStop?.();
+        editor.executeEdits?.('csl-code-formatter', [
+          {
+            range: model.getFullModelRange(),
+            text: res.formatted,
+          },
+        ]);
+        editor.pushUndoStop?.();
+        if (prevPos) {
+          const lineCount = model.getLineCount?.() ?? 1;
+          const clampedLine = Math.max(1, Math.min(prevPos.lineNumber, lineCount));
+          const maxCol = model.getLineMaxColumn?.(clampedLine) ?? 1;
+          editor.setPosition?.({
+            lineNumber: clampedLine,
+            column: Math.max(1, Math.min(prevPos.column, maxCol)),
+          });
+        }
+        if (typeof prevScrollTop === 'number') {
+          editor.setScrollTop?.(prevScrollTop);
+        }
+        editor.focus?.();
+      }
+
+      setSourceCode(res.formatted);
+      onAnswerSaved?.(res.formatted);
+      showTransientFormatFeedback('Formatted');
     } catch {
-      // Formatting unavailable for language/worker; keep code untouched
+      showTransientFormatFeedback('Unavailable');
     }
   };
 
@@ -1259,9 +1372,9 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                 onClick={handleFormatCode}
                 title="Format code"
                 style={{
-                  backgroundColor: t.bgSurface,
-                  border: `1px solid ${t.border}`,
-                  color: t.textSecondary,
+                  backgroundColor: formatFeedback === 'Formatted' ? t.successBg : t.bgSurface,
+                  border: `1px solid ${formatFeedback === 'Formatted' ? t.successBorder : t.border}`,
+                  color: formatFeedback === 'Formatted' ? t.successText : t.textSecondary,
                   borderRadius: '7px',
                   padding: '5px 10px',
                   fontSize: '11.5px',
@@ -1269,7 +1382,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                Format
+                {formatFeedback || 'Format'}
               </button>
 
               <button

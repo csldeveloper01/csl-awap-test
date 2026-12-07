@@ -21,14 +21,20 @@ import {
 } from '../../utils/codeExecution/BrowserCodeExecutionAdapter';
 import { evaluateDevToolsSignals } from '../../utils/proctoringSignals';
 import {
+  evaluateFullscreenState,
+  readWindowFullscreenMetrics,
+} from '../../utils/fullscreenMonitor';
+import {
   getProctoringStreams,
   updateCachedCameraStream,
   updateCachedScreenStream,
   clearProctoringStreams,
+  cleanupAllProctoringResources,
   getOrInitProctoringSession,
   acquireCameraAndMicrophoneStream,
   getMediaPermissionState,
   hasLiveVideoTrack,
+  isScreenSharePickerActive,
 } from '../../utils/proctoringStreamStore';
 import {
   getAttemptState,
@@ -145,9 +151,20 @@ function AssessmentExamPageContent() {
   const [fullscreenWarning, setFullscreenWarning] = useState<string>('');
   const [securityWarning, setSecurityWarning] = useState<string>('');
   const [terminalNotice, setTerminalNotice] = useState<string>('');
+  const [showLeaveConfirmModal, setShowLeaveConfirmModal] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
-    () => !!(document.fullscreenElement || (document as any).webkitFullscreenElement || (window.innerHeight >= screen.height - 20))
+    () => evaluateFullscreenState(readWindowFullscreenMetrics()).isFullscreen
   );
+
+  const allowNavigationRef = useRef<boolean>(false);
+  const lastFullscreenExitRecordedAtRef = useRef<number>(0);
+  const lastUnloadAttemptRecordedAtRef = useRef<number>(0);
+
+  const releaseExamResourcesAndUnlockNavigation = useCallback(() => {
+    allowNavigationRef.current = true;
+    sharedBrowserExecutionAdapter.cancelCurrentRun();
+    void cleanupAllProctoringResources({ expectedAttemptId: attemptId });
+  }, [attemptId]);
 
   // PDF Assessment Mode State
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
@@ -162,14 +179,19 @@ function AssessmentExamPageContent() {
   const [cameraBypassed, setCameraBypassed] = useState<boolean>(false);
   const [cameraRecoveryReason, setCameraRecoveryReason] = useState<string>('');
 
-  // Stop cached Sentinel media tracks cleanly if the browser tab is closed/navigated away
+  // Stop cached Sentinel media tracks, FaceLandmarker, and WASM execution on tab close or unmount
   useEffect(() => {
     const handlePageHide = () => {
-      clearProctoringStreams();
+      sharedBrowserExecutionAdapter.cancelCurrentRun();
+      void cleanupAllProctoringResources({ expectedAttemptId: attemptId });
     };
     window.addEventListener('pagehide', handlePageHide);
-    return () => window.removeEventListener('pagehide', handlePageHide);
-  }, []);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      sharedBrowserExecutionAdapter.cancelCurrentRun();
+      void cleanupAllProctoringResources({ expectedAttemptId: attemptId });
+    };
+  }, [attemptId]);
 
   useEffect(() => {
     if (!attemptId) return;
@@ -351,6 +373,7 @@ function AssessmentExamPageContent() {
         data.state === 'FLAGGED_FOR_REVIEW' ||
         data.state === 'COMPLETED_PENDING_MANUAL_EVALUATION'
       ) {
+        releaseExamResourcesAndUnlockNavigation();
         navigate(`/assessment/results/${data?.id || attemptId}`, { replace: true });
         return;
       }
@@ -544,6 +567,7 @@ function AssessmentExamPageContent() {
           hb.state === 'FLAGGED_FOR_REVIEW' ||
           hb.state === 'COMPLETED_PENDING_MANUAL_EVALUATION'
         ) {
+          releaseExamResourcesAndUnlockNavigation();
           navigate(`/assessment/results/${hb.attempt_id || attemptId}`, { replace: true });
         }
       } catch (err: any) {
@@ -556,20 +580,21 @@ function AssessmentExamPageContent() {
     }, jitteredIntervalMs);
 
     return () => clearInterval(interval);
-  }, [attemptId, submitting, getPendingQueue, flushPendingQueue, navigate]);
+  }, [attemptId, submitting, getPendingQueue, flushPendingQueue, navigate, releaseExamResourcesAndUnlockNavigation]);
 
   // Final Submission Handlers
   const handleConfirmSubmit = useCallback(async () => {
     if (!attemptId || submitting) return;
+    setShowLeaveConfirmModal(false);
     setSubmitting(true);
     try {
-      if (proctoringSession) {
-        endProctoringSession(proctoringSession.id).catch(console.warn);
-      }
-      clearProctoringStreams();
       // Guaranteed sync of all local pending answers before finalization
       await flushPendingQueue();
       const res = await finalizeAssessment(attemptId);
+      if (proctoringSession) {
+        endProctoringSession(proctoringSession.id).catch(console.warn);
+      }
+      releaseExamResourcesAndUnlockNavigation();
       localStorage.removeItem(`csl_pending_answers_${attemptId}`);
       clearAttemptCodingDrafts(attemptId);
       navigate(`/assessment/results/${res.id || attemptId}`, { replace: true });
@@ -577,40 +602,43 @@ function AssessmentExamPageContent() {
       console.error('Finalize error:', err);
       const errMsg = err?.response?.data?.detail || err?.message || '';
       if (err?.response?.status === 400 && (errMsg.includes('already') || errMsg.includes('expired') || errMsg.includes('finalized'))) {
+        releaseExamResourcesAndUnlockNavigation();
         navigate(`/assessment/results/${attemptId}`, { replace: true });
         return;
       }
       alert(`Error submitting assessment: ${errMsg || 'Please notify your test invigilator.'}`);
       setSubmitting(false);
     }
-  }, [attemptId, submitting, navigate, flushPendingQueue, proctoringSession]);
+  }, [attemptId, submitting, navigate, flushPendingQueue, proctoringSession, releaseExamResourcesAndUnlockNavigation]);
 
   const handleAutoSubmitOnTimeout = useCallback(async () => {
     if (!attemptId || submitting) return;
+    setShowLeaveConfirmModal(false);
     setSubmitting(true);
     setTerminalNotice(
       'Assessment duration elapsed. Your test is being automatically submitted...'
     );
     try {
+      await flushPendingQueue();
+      const res = await finalizeAssessment(attemptId);
       if (proctoringSession) {
         endProctoringSession(proctoringSession.id).catch(console.warn);
       }
-      clearProctoringStreams();
-      await flushPendingQueue();
-      const res = await finalizeAssessment(attemptId);
+      releaseExamResourcesAndUnlockNavigation();
       localStorage.removeItem(`csl_pending_answers_${attemptId}`);
       clearAttemptCodingDrafts(attemptId);
       navigate(`/assessment/results/${res?.id || attemptId}`, { replace: true });
     } catch {
-      clearProctoringStreams();
+      releaseExamResourcesAndUnlockNavigation();
       navigate(`/assessment/results/${attemptId}`, { replace: true });
     }
-  }, [attemptId, submitting, navigate, flushPendingQueue, proctoringSession]);
+  }, [attemptId, submitting, navigate, flushPendingQueue, proctoringSession, releaseExamResourcesAndUnlockNavigation]);
 
   const handlePolicyViolationAutoSubmit = useCallback(
     async (reason: string) => {
       if (!attemptId || submitting || policyAutoSubmittedRef.current) return;
       policyAutoSubmittedRef.current = true;
+      setShowLeaveConfirmModal(false);
       sharedBrowserExecutionAdapter.cancelCurrentRun();
       setSubmitting(true);
       setTerminalNotice(`Assessment Auto-Submitted: ${reason || 'Proctoring violation threshold exceeded.'}`);
@@ -623,13 +651,13 @@ function AssessmentExamPageContent() {
         if (proctoringSession) {
           endProctoringSession(proctoringSession.id).catch(console.warn);
         }
-        clearProctoringStreams();
+        releaseExamResourcesAndUnlockNavigation();
         localStorage.removeItem(`csl_pending_answers_${attemptId}`);
         clearAttemptCodingDrafts(attemptId);
         navigate(`/assessment/results/${attemptId}`, { replace: true });
       }
     },
-    [attemptId, submitting, flushPendingQueue, proctoringSession, navigate]
+    [attemptId, submitting, flushPendingQueue, proctoringSession, navigate, releaseExamResourcesAndUnlockNavigation]
   );
 
   // Corroborated Multi-Signal DevTools Detection (Two-Strike Policy; bypassed in Admin Simulation)
@@ -754,11 +782,114 @@ function AssessmentExamPageContent() {
     return () => clearInterval(timer);
   }, [targetEndTimeMs, submitting, isPaused, handleAutoSubmitOnTimeout]);
 
-  // 3. Tab switch enforcement (two switches permitted with warning, third auto-submits; skipped in admin simulation)
+  const syncFullscreenState = useCallback(
+    async (options?: { suppressViolation?: boolean }) => {
+      if (isSimulationMode) {
+        setIsFullscreen(true);
+        setFullscreenWarning('');
+        return;
+      }
+
+      const evaluation = evaluateFullscreenState(readWindowFullscreenMetrics());
+      setIsFullscreen(evaluation.isFullscreen);
+
+      if (evaluation.isFullscreen) {
+        setFullscreenWarning('');
+        return;
+      }
+
+      if (
+        options?.suppressViolation ||
+        submitting ||
+        allowNavigationRef.current ||
+        isScreenSharePickerActive() ||
+        !attemptId
+      ) {
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastFullscreenExitRecordedAtRef.current < 2500) {
+        return;
+      }
+      lastFullscreenExitRecordedAtRef.current = now;
+
+      const eventId = `${attemptId}_fs_${now}_${Math.random().toString(36).slice(2, 8)}`;
+      setFullscreenWarning(
+        'Fullscreen mode exited. Please return to fullscreen mode during the examination.'
+      );
+      try {
+        await recordIntegrityEvent(attemptId, 'FULLSCREEN_EXIT', eventId, {
+          mode: evaluation.mode,
+        });
+      } catch (err) {
+        console.error('Fullscreen exit event error:', err);
+      }
+    },
+    [attemptId, isSimulationMode, submitting]
+  );
+
+  // Browser Back/Forward/Unload Navigation Guard while exam attempt is active
+  useEffect(() => {
+    if (!attemptId || loading || Boolean(error) || submitting || Boolean(terminalNotice) || isSimulationMode) {
+      return;
+    }
+
+    const pushGuardState = () => {
+      try {
+        window.history.pushState({ cslExamGuard: true, attemptId }, '', window.location.href);
+      } catch {
+        // Ignore restricted history API calls
+      }
+    };
+
+    if (!window.history.state?.cslExamGuard || window.history.state?.attemptId !== attemptId) {
+      pushGuardState();
+    }
+
+    const handlePopState = (e: PopStateEvent) => {
+      if (allowNavigationRef.current || submitting) {
+        return;
+      }
+      if (!e.state?.cslExamGuard) {
+        pushGuardState();
+      }
+      setShowLeaveConfirmModal(true);
+    };
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (allowNavigationRef.current || submitting || isScreenSharePickerActive()) {
+        return;
+      }
+      e.preventDefault();
+      e.returnValue = '';
+
+      const now = Date.now();
+      if (now - lastUnloadAttemptRecordedAtRef.current >= 3000) {
+        lastUnloadAttemptRecordedAtRef.current = now;
+        const eventId = `${attemptId}_unload_${now}_${Math.random().toString(36).slice(2, 8)}`;
+        recordIntegrityEvent(attemptId, 'PAGE_UNLOAD_ATTEMPT', eventId).catch(() => {});
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [attemptId, loading, error, submitting, terminalNotice, isSimulationMode]);
+
+  // 3. Tab switch, Fullscreen API + F11 + Shortcut enforcement (skipped in admin simulation)
   useEffect(() => {
     if (!attemptId || submitting || isSimulationMode) return;
 
+    let resizeDebounceTimer: number | null = null;
+    let escapeCheckTimer: number | null = null;
+
     const handleVisibilityChange = async () => {
+      if (isScreenSharePickerActive() || allowNavigationRef.current) return;
       if (document.hidden) {
         if (isPageHiddenRef.current) return;
         isPageHiddenRef.current = true;
@@ -768,6 +899,7 @@ function AssessmentExamPageContent() {
           const res = await recordIntegrityEvent(attemptId, 'TAB_HIDDEN', eventId);
 
           if (res.is_finalized || res.state === 'FLAGGED_FOR_REVIEW') {
+            releaseExamResourcesAndUnlockNavigation();
             setSubmitting(true);
             setTerminalNotice(
               'The assessment was automatically submitted because the tab-switch limit was reached.'
@@ -796,29 +928,17 @@ function AssessmentExamPageContent() {
       }
     };
 
-    const handleFullscreenChange = async () => {
-      const currentlyFs = !!(
-        document.fullscreenElement ||
-        (document as any).webkitFullscreenElement ||
-        (document as any).mozFullScreenElement ||
-        (document as any).msFullscreenElement ||
-        (window.innerHeight >= screen.height - 20)
-      );
-      setIsFullscreen(currentlyFs);
+    const handleFullscreenChange = () => {
+      void syncFullscreenState();
+    };
 
-      if (!currentlyFs && !submitting) {
-        const eventId = `${attemptId}_fs_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        try {
-          await recordIntegrityEvent(attemptId, 'FULLSCREEN_EXIT', eventId);
-          setFullscreenWarning(
-            'Fullscreen mode exited. Please return to fullscreen mode during the examination.'
-          );
-        } catch (err) {
-          console.error('Fullscreen exit event error:', err);
-        }
-      } else if (currentlyFs) {
-        setFullscreenWarning('');
+    const handleWindowResize = () => {
+      if (resizeDebounceTimer !== null) {
+        window.clearTimeout(resizeDebounceTimer);
       }
+      resizeDebounceTimer = window.setTimeout(() => {
+        void syncFullscreenState();
+      }, 150);
     };
 
     const handleContextMenu = (e: MouseEvent) => {
@@ -833,6 +953,26 @@ function AssessmentExamPageContent() {
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const isHistoryNavShortcut =
+        (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) ||
+        e.key === 'BrowserBack' ||
+        e.key === 'BrowserForward';
+      if (isHistoryNavShortcut) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowLeaveConfirmModal(true);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (escapeCheckTimer !== null) {
+          window.clearTimeout(escapeCheckTimer);
+        }
+        escapeCheckTimer = window.setTimeout(() => {
+          void syncFullscreenState();
+        }, 120);
+      }
+
       const isF12 = e.key === 'F12';
       const isInspect = (e.ctrlKey || e.metaKey) && e.shiftKey && ['I', 'J', 'C', 'i', 'j', 'c'].includes(e.key);
       const isViewSource = (e.ctrlKey || e.metaKey) && ['U', 'u'].includes(e.key);
@@ -855,18 +995,49 @@ function AssessmentExamPageContent() {
       }
     };
 
+    let displayModeMql: MediaQueryList | null = null;
+    const handleDisplayModeChange = () => {
+      void syncFullscreenState();
+    };
+    try {
+      if (typeof window.matchMedia === 'function') {
+        displayModeMql = window.matchMedia('(display-mode: fullscreen)');
+        displayModeMql.addEventListener?.('change', handleDisplayModeChange);
+      }
+    } catch {
+      displayModeMql = null;
+    }
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    document.addEventListener('mozfullscreenchange', handleFullscreenChange);
+    document.addEventListener('MSFullscreenChange', handleFullscreenChange);
+    window.addEventListener('resize', handleWindowResize);
     document.addEventListener('contextmenu', handleContextMenu);
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
+      if (resizeDebounceTimer !== null) window.clearTimeout(resizeDebounceTimer);
+      if (escapeCheckTimer !== null) window.clearTimeout(escapeCheckTimer);
+      displayModeMql?.removeEventListener?.('change', handleDisplayModeChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('mozfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('MSFullscreenChange', handleFullscreenChange);
+      window.removeEventListener('resize', handleWindowResize);
       document.removeEventListener('contextmenu', handleContextMenu);
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [attemptId, submitting, navigate]);
+  }, [
+    attemptId,
+    submitting,
+    isSimulationMode,
+    navigate,
+    syncFullscreenState,
+    releaseExamResourcesAndUnlockNavigation,
+  ]);
 
   useEffect(() => {
     if (!securityWarning) return;
@@ -885,15 +1056,10 @@ function AssessmentExamPageContent() {
       } else if (docEl.msRequestFullscreen) {
         await docEl.msRequestFullscreen();
       }
-      setIsFullscreen(true);
-      setFullscreenWarning('');
+      await syncFullscreenState({ suppressViolation: true });
     } catch (err) {
       console.warn('Fullscreen entry rejected or restricted:', err);
-      // Fallback check if user used F11 or window is maximized
-      if (window.innerHeight >= screen.height - 20) {
-        setIsFullscreen(true);
-        setFullscreenWarning('');
-      }
+      await syncFullscreenState({ suppressViolation: true });
     }
   };
 
@@ -1117,6 +1283,9 @@ function AssessmentExamPageContent() {
         onScreenShareReconnected={(newStream) => {
           setProctoringScStream(newStream);
           updateCachedScreenStream(newStream);
+        }}
+        onScreenSharePickerSettled={() => {
+          void syncFullscreenState({ suppressViolation: true });
         }}
         onViolationThresholdExceeded={(reason) => handlePolicyViolationAutoSubmit(reason)}
       />
@@ -3315,7 +3484,80 @@ function AssessmentExamPageContent() {
         </div>
       )}
 
-      {/* ─── 5. FULL-SCREEN ENFORCEMENT MODAL ───────────────────────── */}
+      {/* ─── 5. LEAVE ASSESSMENT CONFIRMATION MODAL (BACK / FORWARD GUARD) ── */}
+      {showLeaveConfirmModal && !submitting && !terminalNotice && !isSimulationMode && (
+        <div
+          data-testid="leave-exam-confirm-modal"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(11, 46, 111, 0.82)',
+            backdropFilter: 'blur(5px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10050,
+            padding: '24px',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '16px',
+              padding: '28px',
+              maxWidth: '460px',
+              width: '100%',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
+              border: '2px solid #F5B83D',
+            }}
+          >
+            <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#0B2E6F', margin: '0 0 10px' }}>
+              Leave Assessment?
+            </h3>
+            <p style={{ fontSize: '13.5px', color: '#475569', lineHeight: 1.6, margin: '0 0 20px' }}>
+              Browser Back/Forward navigation is locked while your assessment is active. Stay to keep your saved progress, or submit and finalize your assessment now.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                data-testid="stay-in-exam-btn"
+                onClick={() => setShowLeaveConfirmModal(false)}
+                style={{
+                  padding: '9px 18px',
+                  borderRadius: '8px',
+                  border: '1px solid #CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  color: '#0B2E6F',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Stay in Assessment
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-exit-exam-btn"
+                onClick={handleConfirmSubmit}
+                style={{
+                  padding: '9px 18px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#DC2626',
+                  color: '#FFFFFF',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Submit &amp; Exit Assessment
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── 6. FULL-SCREEN ENFORCEMENT MODAL ───────────────────────── */}
       {!isFullscreen && !submitting && !terminalNotice && !loading && !isSimulationMode && (
         <div
           style={{

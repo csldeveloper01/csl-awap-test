@@ -105,4 +105,8 @@ test('Registration UI preserves mockup features, removes Drive Link clutter, and
   assert.match(regSource, /useLocation/);
   assert.match(regSource, /setStep\(resolvedInitialStep\)/);
   assert.match(regSource, /\[location\.key,\s*initialStep,\s*resolvedInitialStep\]/);
+  // Browser Back/Forward tab navigation updates ?tab= query param while preserving existing params
+  assert.match(regSource, /new URLSearchParams\(searchParams\)/);
+  assert.match(regSource, /nextParams\.set\('tab',\s*target\)/);
+  assert.match(regSource, /nextParams\.delete\('tab'\)/);
 });

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { getAssessmentResult, type ResultResponse } from '../../api/assessment';
+import { cleanupAllProctoringResources } from '../../utils/proctoringStreamStore';
 import cslTypographyLogo from '../../assets/CSL-TYPOGRAPHY.png';
 
 export function AssessmentResultsPage() {
@@ -24,6 +25,11 @@ export function AssessmentResultsPage() {
       safeRedirectUrl = null;
     }
   }
+
+  // Ensure all proctoring streams (webcam/mic/screen) and face landmarker resources are released on arrival
+  useEffect(() => {
+    void cleanupAllProctoringResources();
+  }, []);
 
   useEffect(() => {
     if (!attemptId) return;

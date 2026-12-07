@@ -1,12 +1,37 @@
 import { type ProctoringSessionResponse } from '../api/assessment';
+import { disposeFaceLandmarker } from './faceLandmarker';
 
 let cachedSession: ProctoringSessionResponse | null = null;
 let cachedCameraStream: MediaStream | null = null;
 let cachedScreenStream: MediaStream | null = null;
+let screenSharePickerInProgress = false;
 
 // In-flight deduplicators to prevent duplicate permission prompts or concurrent session init calls (e.g., React StrictMode)
 const inFlightSessionInits = new Map<string, Promise<ProctoringSessionResponse>>();
 let inFlightMediaAcquire: Promise<{ stream: MediaStream; hasAudio: boolean }> | null = null;
+
+export function setScreenSharePickerActive(active: boolean): void {
+  screenSharePickerInProgress = active;
+}
+
+export function isScreenSharePickerActive(): boolean {
+  return screenSharePickerInProgress;
+}
+
+export function stopMediaStream(stream?: MediaStream | null): void {
+  if (!stream) return;
+  try {
+    stream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch {
+        // ignore already-stopped tracks
+      }
+    });
+  } catch {
+    // ignore
+  }
+}
 
 export function hasLiveVideoTrack(stream?: MediaStream | null): boolean {
   return Boolean(stream && stream.getVideoTracks().some((t) => t.readyState === 'live'));
@@ -49,29 +74,51 @@ export function getProctoringStreams(): {
 
 export function updateCachedCameraStream(newStream: MediaStream | null): void {
   if (cachedCameraStream && cachedCameraStream !== newStream) {
-    cachedCameraStream.getTracks().forEach((t) => t.stop());
+    stopMediaStream(cachedCameraStream);
   }
   cachedCameraStream = newStream;
 }
 
 export function updateCachedScreenStream(newStream: MediaStream | null): void {
   if (cachedScreenStream && cachedScreenStream !== newStream) {
-    cachedScreenStream.getTracks().forEach((t) => t.stop());
+    stopMediaStream(cachedScreenStream);
   }
   cachedScreenStream = newStream;
 }
 
-export function clearProctoringStreams(): void {
-  if (cachedCameraStream) {
-    cachedCameraStream.getTracks().forEach((t) => t.stop());
-    cachedCameraStream = null;
+export function clearProctoringStreams(options?: { expectedAttemptId?: string }): void {
+  if (
+    options?.expectedAttemptId &&
+    cachedSession &&
+    cachedSession.assessment_session &&
+    cachedSession.assessment_session !== options.expectedAttemptId
+  ) {
+    return;
   }
-  if (cachedScreenStream) {
-    cachedScreenStream.getTracks().forEach((t) => t.stop());
-    cachedScreenStream = null;
-  }
+  stopMediaStream(cachedCameraStream);
+  cachedCameraStream = null;
+  stopMediaStream(cachedScreenStream);
+  cachedScreenStream = null;
   cachedSession = null;
+  screenSharePickerInProgress = false;
   inFlightSessionInits.clear();
+}
+
+/**
+ * Deterministic, idempotent full cleanup of all active media tracks (camera, mic, screen share)
+ * and MediaPipe FaceLandmarker WASM/WebGL resources upon assessment completion, timeout, or exit.
+ */
+export function cleanupAllProctoringResources(options?: { expectedAttemptId?: string }): void {
+  if (
+    options?.expectedAttemptId &&
+    cachedSession &&
+    cachedSession.assessment_session &&
+    cachedSession.assessment_session !== options.expectedAttemptId
+  ) {
+    return;
+  }
+  clearProctoringStreams(options);
+  disposeFaceLandmarker();
 }
 
 export async function getOrInitProctoringSession(

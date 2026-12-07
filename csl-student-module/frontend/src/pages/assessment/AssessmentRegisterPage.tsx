@@ -1270,7 +1270,22 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     setError('');
     setLoginError('');
     setRecoveryError('');
+    if (activeAuthTab === target) {
+      return;
+    }
+
     setStep(target);
+    const nextParams = new URLSearchParams(searchParams);
+    if (target === 'register') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', target);
+    }
+    const nextSearch = nextParams.toString();
+    navigate({
+      pathname: location.pathname,
+      search: nextSearch ? `?${nextSearch}` : '',
+    });
   };
 
   const featureHighlights = [

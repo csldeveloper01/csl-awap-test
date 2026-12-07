@@ -3,8 +3,11 @@ import {
   getFaceLandmarker,
   processVideoFrame,
   checkPoseMatch,
+  PoseSmoother,
+  averageOrientations,
   CALIBRATION_SEQUENCE,
   type HeadOrientation,
+  type FaceQualityStatus,
 } from '../../utils/faceLandmarker';
 import {
   initProctoringSession,
@@ -16,8 +19,11 @@ import {
 } from '../../api/assessment';
 import {
   acquireCameraAndMicrophoneStream,
+  cleanupAllProctoringResources,
   getOrInitProctoringSession,
   hasLiveVideoTrack,
+  setScreenSharePickerActive,
+  stopMediaStream,
 } from '../../utils/proctoringStreamStore';
 import {
   CheckIcon,
@@ -65,6 +71,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
   const [calibProgress, setCalibProgress] = useState<number>(0);
   const [liveOrientation, setLiveOrientation] = useState<HeadOrientation>({ yaw: 0, pitch: 0, roll: 0 });
   const [liveFaceCount, setLiveFaceCount] = useState<number>(0);
+  const [liveFaceStatus, setLiveFaceStatus] = useState<FaceQualityStatus>('NO_FACE');
 
   // Refs for stable stream and calibration baseline persistence across async closures
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -86,10 +93,19 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
     }
-    cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
-    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+        videoRef.current.srcObject = null;
+      } catch {
+        // ignore DOM cleanup failure
+      }
+    }
+    stopMediaStream(cameraStreamRef.current);
+    stopMediaStream(screenStreamRef.current);
     cameraStreamRef.current = null;
     screenStreamRef.current = null;
+    cleanupAllProctoringResources();
   };
 
   // Attach camera stream to video element
@@ -219,13 +235,17 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
     }
   };
 
-  // Step 3: Run Guided 6-Pose Head Calibration
+  // Step 3: Run Guided 6-Pose Head Calibration with anatomical completeness & temporal smoothing
   const startCalibrationLoop = (landmarker: any) => {
     setCalibrationStatus('INITIALIZING');
     setCalibrationError('');
     let currentStepIdx = 0;
     let holdCount = 0;
-    const requiredHoldFrames = 20; // ~600-800ms of sustained correct pose
+    let transientMissCount = 0;
+    const requiredHoldFrames = 18; // ~600ms of stable, valid frames
+    const maxTransientMisses = 4; // absorb brief 1-4 frame lighting/tracking blips without losing progress
+    const smoother = new PoseSmoother(0.32, 16, 6);
+    const baselineSamples: HeadOrientation[] = [];
     calibResultsRef.current = [];
     baselinePoseRef.current = { yaw: 0, pitch: 0, roll: 0 };
     detectedSignRef.current = { yaw: 0, pitch: 0 };
@@ -237,49 +257,84 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
           const detection = processVideoFrame(landmarker, videoRef.current, now);
 
           setLiveFaceCount(detection.faceCount);
-          setLiveOrientation(detection.orientation);
+          setLiveFaceStatus(detection.faceStatus);
 
-          if (detection.faceCount === 0) {
-            holdCount = 0;
-            setCalibProgress(0);
-            setCalibrationError('No face detected in webcam view. Please face the camera directly.');
-          } else if (detection.faceCount > 1) {
-            holdCount = 0;
-            setCalibProgress(0);
-            setCalibrationError('Multiple faces detected! Only the registered candidate may be present.');
-          } else if (detection.hasFace && detection.faceCount === 1) {
+          if (!detection.poseValid) {
+            setLiveOrientation(smoother.getCurrent());
+
+            if (
+              detection.faceStatus === 'FOREHEAD_ONLY' ||
+              detection.faceStatus === 'PARTIAL_OCCLUSION' ||
+              detection.faceStatus === 'OUT_OF_FRAME' ||
+              detection.faceStatus === 'MULTIPLE_FACES'
+            ) {
+              // Reject forehead-only / partial face immediately — never count toward calibration hold
+              transientMissCount = 0;
+              holdCount = Math.max(0, holdCount - 2);
+              if (currentStepIdx === 0 && holdCount === 0) {
+                baselineSamples.length = 0;
+              }
+              setCalibProgress(Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100)));
+              setCalibrationError(detection.guidance || 'Center your entire face inside the oval guide.');
+            } else {
+              // Temporary tracking loss / lighting dip: hold briefly before decaying progress
+              transientMissCount += 1;
+              if (transientMissCount > maxTransientMisses) {
+                holdCount = Math.max(0, holdCount - 1);
+                if (currentStepIdx === 0 && holdCount === 0) {
+                  baselineSamples.length = 0;
+                }
+                setCalibProgress(Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100)));
+                setCalibrationError(detection.guidance || 'No face detected in webcam view. Please face the camera directly.');
+              }
+            }
+          } else {
+            transientMissCount = 0;
             setCalibrationError('');
+            const { smoothed, maxSpreadDeg } = smoother.update(detection.orientation);
+            setLiveOrientation(smoothed);
+
             const currentTarget = CALIBRATION_SEQUENCE[currentStepIdx]?.step;
             if (currentTarget) {
               const matches = checkPoseMatch(
                 currentTarget,
-                detection.orientation,
+                smoothed,
                 baselinePoseRef.current,
                 detectedSignRef.current
               );
 
-              if (matches) {
+              // Baseline step requires steady frontal head posture (low frame-to-frame jitter)
+              const baselineStable = currentTarget !== 'LOOK_STRAIGHT' || maxSpreadDeg <= 5.5;
+
+              if (matches && baselineStable) {
                 holdCount += 1;
+                if (currentTarget === 'LOOK_STRAIGHT') {
+                  baselineSamples.push(smoothed);
+                }
                 const pct = Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100));
                 setCalibProgress(pct);
 
                 if (holdCount >= requiredHoldFrames) {
-                  // Completed current pose step
+                  const poseForRecord =
+                    currentTarget === 'LOOK_STRAIGHT' && baselineSamples.length > 0
+                      ? averageOrientations(baselineSamples)
+                      : smoothed;
+
                   if (currentTarget === 'LOOK_STRAIGHT') {
-                    baselinePoseRef.current = detection.orientation;
+                    baselinePoseRef.current = poseForRecord;
                   } else if (currentTarget === 'TURN_RIGHT') {
-                    const diffY = detection.orientation.yaw - baselinePoseRef.current.yaw;
+                    const diffY = poseForRecord.yaw - baselinePoseRef.current.yaw;
                     detectedSignRef.current.yaw = diffY >= 0 ? 1 : -1;
                   } else if (currentTarget === 'LOOK_UP') {
-                    const diffP = detection.orientation.pitch - baselinePoseRef.current.pitch;
+                    const diffP = poseForRecord.pitch - baselinePoseRef.current.pitch;
                     detectedSignRef.current.pitch = diffP >= 0 ? 1 : -1;
                   }
 
                   const stepRecord = {
                     pose: currentTarget,
                     passed: true,
-                    yaw: detection.orientation.yaw,
-                    pitch: detection.orientation.pitch,
+                    yaw: poseForRecord.yaw,
+                    pitch: poseForRecord.pitch,
                     confidence: detection.confidence,
                     timestamp: Date.now(),
                   };
@@ -291,14 +346,19 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   setCalibProgress(0);
 
                   if (currentStepIdx >= CALIBRATION_SEQUENCE.length) {
-                    // All 6 poses successfully completed!
                     setCalibrationStatus('SUCCESS');
                     setActiveStage('SCREEN_SHARE');
-                    return; // Exit calibration animation loop
+                    return; // Exit calibration animation loop cleanly
                   }
                 }
               } else {
+                if (currentTarget === 'LOOK_STRAIGHT' && !baselineStable && matches) {
+                  setCalibrationError('Hold your head steady in the neutral center position to lock your baseline.');
+                }
                 holdCount = Math.max(0, holdCount - 1);
+                if (currentTarget === 'LOOK_STRAIGHT' && holdCount === 0) {
+                  baselineSamples.length = 0;
+                }
                 setCalibProgress(Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100)));
               }
             }
@@ -318,6 +378,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
   const handleStartScreenShare = async () => {
     setScreenShareStatus('INITIALIZING');
     setScreenShareError('');
+    setScreenSharePickerActive(true);
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
         throw new Error('Screen sharing API is not supported in this browser.');
@@ -346,6 +407,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
       setScreenShareStatus('SUCCESS');
 
       videoTracks[0].onended = () => {
+        if (handedOffRef.current) return;
         setScreenShareStatus('FAILED');
         setScreenShareError('Please select Entire Screen and start screen sharing to continue.');
       };
@@ -360,6 +422,8 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
           ? 'Please select Entire Screen and start screen sharing to continue.'
           : err?.message || 'Please select Entire Screen and start screen sharing to continue.'
       );
+    } finally {
+      setScreenSharePickerActive(false);
     }
   };
 
@@ -392,11 +456,17 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
 
       // Submit calibration baseline when real calibration completed
       if (!bypassGranted && calibResultsRef.current.length > 0) {
-        await submitProctoringCalibration(session.id, {
+        const calibPayload = {
           baseline_orientation: baselinePoseRef.current,
           calibration_results: calibResultsRef.current,
           calibration_completed: true,
-        });
+        };
+        await submitProctoringCalibration(session.id, calibPayload);
+        activeSessionRef.current = {
+          ...session,
+          face_calibration_status: 'COMPLETED',
+          calibration: calibPayload,
+        };
       }
 
       // Upload initial calibration snapshot frame
@@ -439,6 +509,18 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
     const cam = cameraStreamRef.current || cameraStream;
     const sc = screenStreamRef.current || screenStream;
     if (activeSessionRef.current && sc && (cam || bypassGranted)) {
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
+      if (videoRef.current) {
+        try {
+          videoRef.current.pause();
+          videoRef.current.srcObject = null;
+        } catch {
+          // ignore
+        }
+      }
       handedOffRef.current = true;
       onSuccess(activeSessionRef.current, cam || null, sc);
     }
@@ -609,13 +691,21 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                 style={{
                   fontSize: '12px',
                   fontWeight: 700,
-                  backgroundColor: liveFaceCount === 1 ? '#DCFCE7' : '#FEF3C7',
-                  color: liveFaceCount === 1 ? '#15803D' : '#B45309',
+                  backgroundColor: liveFaceCount === 1 && liveFaceStatus === 'VALID' ? '#DCFCE7' : '#FEF3C7',
+                  color: liveFaceCount === 1 && liveFaceStatus === 'VALID' ? '#15803D' : '#B45309',
                   padding: '4px 10px',
                   borderRadius: '999px',
                 }}
               >
-                {liveFaceCount === 1 ? 'Face Locked' : liveFaceCount === 0 ? 'Searching Face...' : 'Multiple Faces!'}
+                {liveFaceCount === 1 && liveFaceStatus === 'VALID'
+                  ? 'Face Locked'
+                  : liveFaceStatus === 'FOREHEAD_ONLY'
+                    ? 'Show Full Face'
+                    : liveFaceStatus === 'OUT_OF_FRAME' || liveFaceStatus === 'PARTIAL_OCCLUSION'
+                      ? 'Adjust Position'
+                      : liveFaceCount === 0
+                        ? 'Searching Face...'
+                        : 'Multiple Faces!'}
               </span>
             </div>
 

@@ -1,20 +1,41 @@
 import { FilesetResolver, FaceLandmarker, type FaceLandmarkerResult } from '@mediapipe/tasks-vision';
+import {
+  evaluateLandmarkQuality,
+  checkPoseMatch,
+  PoseSmoother,
+  averageOrientations,
+  evaluateSustainedHeadDeviation,
+  type HeadOrientation,
+  type FaceQualityStatus,
+  type LandmarkQualityResult,
+  type CalibrationPoseStep,
+} from './facePoseEngine';
+
+export {
+  evaluateLandmarkQuality,
+  checkPoseMatch,
+  PoseSmoother,
+  averageOrientations,
+  evaluateSustainedHeadDeviation,
+  type HeadOrientation,
+  type FaceQualityStatus,
+  type LandmarkQualityResult,
+  type CalibrationPoseStep,
+};
 
 let faceLandmarkerInstance: FaceLandmarker | null = null;
 let initPromise: Promise<FaceLandmarker> | null = null;
 
-export interface HeadOrientation {
-  yaw: number;   // Turning left/right in degrees (-left, +right)
-  pitch: number; // Tilting up/down in degrees (+up, -down)
-  roll: number;  // Tilting side-to-side in degrees
-}
-
 export interface DetectionResult {
   faceCount: number;
   hasFace: boolean;
+  poseValid: boolean;
+  faceStatus: FaceQualityStatus;
+  guidance: string;
   orientation: HeadOrientation;
   confidence: number;
   rawLandmarks?: any;
+  essentialLandmarks?: LandmarkQualityResult['essentialLandmarks'];
 }
 
 /**
@@ -70,6 +91,21 @@ export async function getFaceLandmarker(): Promise<FaceLandmarker> {
   })();
 
   return initPromise;
+}
+
+/**
+ * Releases MediaPipe FaceLandmarker WebAssembly/WebGL resources idempotently.
+ */
+export function disposeFaceLandmarker(): void {
+  if (faceLandmarkerInstance) {
+    try {
+      faceLandmarkerInstance.close();
+    } catch {
+      // Ignore already-closed MediaPipe runtime cleanup errors
+    }
+    faceLandmarkerInstance = null;
+  }
+  initPromise = null;
 }
 
 /**
@@ -145,6 +181,9 @@ export function processVideoFrame(
     return {
       faceCount: 0,
       hasFace: false,
+      poseValid: false,
+      faceStatus: 'NO_FACE',
+      guidance: 'Camera feed is initializing...',
       orientation: { yaw: 0, pitch: 0, roll: 0 },
       confidence: 0,
     };
@@ -152,13 +191,34 @@ export function processVideoFrame(
 
   const result: FaceLandmarkerResult = landmarker.detectForVideo(videoElement, timestampMs);
   const faceCount = result.faceLandmarks ? result.faceLandmarks.length : 0;
+  const primaryLandmarks = result.faceLandmarks?.[0];
+  const quality = evaluateLandmarkQuality(primaryLandmarks, faceCount);
 
-  if (faceCount === 0) {
+  if (faceCount === 0 || !primaryLandmarks) {
     return {
       faceCount: 0,
       hasFace: false,
+      poseValid: false,
+      faceStatus: quality.status,
+      guidance: quality.guidance,
       orientation: { yaw: 0, pitch: 0, roll: 0 },
       confidence: 0,
+      essentialLandmarks: quality.essentialLandmarks,
+    };
+  }
+
+  if (!quality.isValidForPose) {
+    // Reject incomplete/forehead-only/occluded frames before head-pose calculation runs
+    return {
+      faceCount,
+      hasFace: faceCount === 1,
+      poseValid: false,
+      faceStatus: quality.status,
+      guidance: quality.guidance,
+      orientation: { yaw: 0, pitch: 0, roll: 0 },
+      confidence: quality.confidence,
+      rawLandmarks: primaryLandmarks,
+      essentialLandmarks: quality.essentialLandmarks,
     };
   }
 
@@ -166,26 +226,22 @@ export function processVideoFrame(
   if (result.facialTransformationMatrixes && result.facialTransformationMatrixes.length > 0) {
     const rawMatrix = Array.from(result.facialTransformationMatrixes[0].data);
     orientation = extractHeadOrientationFromMatrix(rawMatrix);
-  } else if (result.faceLandmarks && result.faceLandmarks[0]) {
-    orientation = estimateOrientationFromLandmarks(result.faceLandmarks[0]);
+  } else {
+    orientation = estimateOrientationFromLandmarks(primaryLandmarks);
   }
 
   return {
     faceCount,
     hasFace: true,
+    poseValid: true,
+    faceStatus: 'VALID',
+    guidance: '',
     orientation,
-    confidence: 0.95,
-    rawLandmarks: result.faceLandmarks ? result.faceLandmarks[0] : undefined,
+    confidence: quality.confidence,
+    rawLandmarks: primaryLandmarks,
+    essentialLandmarks: quality.essentialLandmarks,
   };
 }
-
-export type CalibrationPoseStep =
-  | 'LOOK_STRAIGHT'
-  | 'TURN_RIGHT'
-  | 'TURN_LEFT'
-  | 'LOOK_UP'
-  | 'LOOK_DOWN'
-  | 'RETURN_CENTER';
 
 export interface PoseInstruction {
   step: CalibrationPoseStep;
@@ -198,7 +254,7 @@ export const CALIBRATION_SEQUENCE: PoseInstruction[] = [
   {
     step: 'LOOK_STRAIGHT',
     title: 'Look Straight at the Camera',
-    instruction: 'Keep your face centred in the oval guide and look directly at your webcam.',
+    instruction: 'Keep your eyes, nose, and mouth centred in the oval guide and look directly at your webcam.',
     icon: '👀',
   },
   {
@@ -216,13 +272,13 @@ export const CALIBRATION_SEQUENCE: PoseInstruction[] = [
   {
     step: 'LOOK_UP',
     title: 'Tilt Head Slightly Upward',
-    instruction: 'Tilt your chin upward towards the ceiling slightly.',
+    instruction: 'Tilt your chin slightly upward while keeping your face visible.',
     icon: '👆',
   },
   {
     step: 'LOOK_DOWN',
     title: 'Tilt Head Slightly Downward',
-    instruction: 'Tilt your chin downward towards your desk slightly.',
+    instruction: 'Tilt your chin slightly downward while keeping your eyes visible.',
     icon: '👇',
   },
   {
@@ -232,54 +288,3 @@ export const CALIBRATION_SEQUENCE: PoseInstruction[] = [
     icon: '🎯',
   },
 ];
-
-/**
- * Checks whether current detection satisfies the active calibration pose requirements.
- */
-export function checkPoseMatch(
-  step: CalibrationPoseStep,
-  current: HeadOrientation,
-  baseline: HeadOrientation = { yaw: 0, pitch: 0, roll: 0 },
-  detectedSign: { yaw: number; pitch: number } = { yaw: 0, pitch: 0 }
-): boolean {
-  const diffYaw = current.yaw - baseline.yaw;
-  const diffPitch = current.pitch - baseline.pitch;
-
-  switch (step) {
-    case 'LOOK_STRAIGHT':
-      // Straight: yaw within +/-12 deg, pitch within +/-12 deg
-      return Math.abs(current.yaw) <= 12 && Math.abs(current.pitch) <= 12;
-
-    case 'TURN_RIGHT':
-      if (detectedSign.yaw === 0) {
-        return Math.abs(diffYaw) >= 10 || Math.abs(current.yaw) >= 12;
-      }
-      return (diffYaw * detectedSign.yaw) >= 10 || (current.yaw * detectedSign.yaw) >= 12;
-
-    case 'TURN_LEFT':
-      // Must be opposite direction of TURN_RIGHT
-      if (detectedSign.yaw === 0) {
-        return Math.abs(diffYaw) >= 10 || Math.abs(current.yaw) >= 12;
-      }
-      return (diffYaw * -detectedSign.yaw) >= 10 || (current.yaw * -detectedSign.yaw) >= 12;
-
-    case 'LOOK_UP':
-      if (detectedSign.pitch === 0) {
-        return diffPitch >= 8 || current.pitch >= 9;
-      }
-      return (diffPitch * detectedSign.pitch) >= 8 || (current.pitch * detectedSign.pitch) >= 9;
-
-    case 'LOOK_DOWN':
-      // Must be opposite direction of LOOK_UP
-      if (detectedSign.pitch === 0) {
-        return diffPitch <= -8 || current.pitch <= -9;
-      }
-      return (diffPitch * -detectedSign.pitch) >= 8 || (current.pitch * -detectedSign.pitch) >= 9;
-
-    case 'RETURN_CENTER':
-      return Math.abs(diffYaw) <= 10 && Math.abs(diffPitch) <= 10;
-
-    default:
-      return false;
-  }
-}
