@@ -4,7 +4,10 @@ import {
   checkPoseMatch,
   PoseSmoother,
   averageOrientations,
+  computeRobustBaseline,
   evaluateSustainedHeadDeviation,
+  CALIBRATION_THRESHOLDS,
+  MONITORING_THRESHOLDS,
   type HeadOrientation,
   type FaceQualityStatus,
   type LandmarkQualityResult,
@@ -16,7 +19,10 @@ export {
   checkPoseMatch,
   PoseSmoother,
   averageOrientations,
+  computeRobustBaseline,
   evaluateSustainedHeadDeviation,
+  CALIBRATION_THRESHOLDS,
+  MONITORING_THRESHOLDS,
   type HeadOrientation,
   type FaceQualityStatus,
   type LandmarkQualityResult,
@@ -64,9 +70,9 @@ export async function getFaceLandmarker(): Promise<FaceLandmarker> {
         outputFacialTransformationMatrixes: true,
         runningMode: 'VIDEO',
         numFaces: 2,
-        minFaceDetectionConfidence: 0.5,
-        minFacePresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
+        minFaceDetectionConfidence: 0.45,
+        minFacePresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
       });
       faceLandmarkerInstance = landmarker;
       return landmarker;
@@ -84,6 +90,9 @@ export async function getFaceLandmarker(): Promise<FaceLandmarker> {
         outputFacialTransformationMatrixes: true,
         runningMode: 'VIDEO',
         numFaces: 2,
+        minFaceDetectionConfidence: 0.45,
+        minFacePresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
       });
       faceLandmarkerInstance = landmarker;
       return landmarker;
@@ -253,8 +262,8 @@ export interface PoseInstruction {
 export const CALIBRATION_SEQUENCE: PoseInstruction[] = [
   {
     step: 'LOOK_STRAIGHT',
-    title: 'Look Straight at the Camera',
-    instruction: 'Keep your eyes, nose, and mouth centred in the oval guide and look directly at your webcam.',
+    title: 'Look Naturally at Your Screen',
+    instruction: 'Sit comfortably with your eyes, nose, and mouth clearly visible in the camera view.',
     icon: '👀',
   },
   {

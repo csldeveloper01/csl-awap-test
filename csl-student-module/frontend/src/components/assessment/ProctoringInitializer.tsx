@@ -4,7 +4,8 @@ import {
   processVideoFrame,
   checkPoseMatch,
   PoseSmoother,
-  averageOrientations,
+  computeRobustBaseline,
+  CALIBRATION_THRESHOLDS,
   CALIBRATION_SEQUENCE,
   type HeadOrientation,
   type FaceQualityStatus,
@@ -235,26 +236,50 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
     }
   };
 
-  // Step 3: Run Guided 6-Pose Head Calibration with anatomical completeness & temporal smoothing
+  // Step 3: Run Guided 6-Pose Head Calibration with practical tolerances & robust baseline sampling
   const startCalibrationLoop = (landmarker: any) => {
     setCalibrationStatus('INITIALIZING');
     setCalibrationError('');
     let currentStepIdx = 0;
     let holdCount = 0;
     let transientMissCount = 0;
-    const requiredHoldFrames = 18; // ~600ms of stable, valid frames
-    const maxTransientMisses = 4; // absorb brief 1-4 frame lighting/tracking blips without losing progress
+    let invalidStreakCount = 0;
+    let unsteadyStreakCount = 0;
+    let lastGuidanceShown = '';
+    let lastGuidanceAt = 0;
+    const baselineRequiredSamples = 14;
+    const poseHoldFrames = 10;
+    const maxTransientMisses = 8; // absorb blinks, glasses reflections, and brief tracking dips cleanly
     const smoother = new PoseSmoother(0.32, 16, 6);
     const baselineSamples: HeadOrientation[] = [];
     calibResultsRef.current = [];
     baselinePoseRef.current = { yaw: 0, pitch: 0, roll: 0 };
     detectedSignRef.current = { yaw: 0, pitch: 0 };
 
+    const showCalmGuidance = (msg: string) => {
+      const nowMs = Date.now();
+      if (msg === lastGuidanceShown && nowMs - lastGuidanceAt < 900) return;
+      if (lastGuidanceShown && msg !== lastGuidanceShown && nowMs - lastGuidanceAt < 900) return;
+      lastGuidanceShown = msg;
+      lastGuidanceAt = nowMs;
+      setCalibrationError(msg);
+    };
+
+    const clearCalmGuidance = () => {
+      if (lastGuidanceShown) {
+        lastGuidanceShown = '';
+        setCalibrationError('');
+      }
+    };
+
     const loop = () => {
       try {
         if (videoRef.current && videoRef.current.readyState >= 2) {
           const now = performance.now();
           const detection = processVideoFrame(landmarker, videoRef.current, now);
+          const currentTarget = CALIBRATION_SEQUENCE[currentStepIdx]?.step;
+          const targetRequiredFrames =
+            currentTarget === 'LOOK_STRAIGHT' ? baselineRequiredSamples : poseHoldFrames;
 
           setLiveFaceCount(detection.faceCount);
           setLiveFaceStatus(detection.faceStatus);
@@ -268,33 +293,38 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
               detection.faceStatus === 'OUT_OF_FRAME' ||
               detection.faceStatus === 'MULTIPLE_FACES'
             ) {
-              // Reject forehead-only / partial face immediately — never count toward calibration hold
+              // Reject invalid frames from contributing samples, while smoothing 1-2 frame flicker cleanly
               transientMissCount = 0;
-              holdCount = Math.max(0, holdCount - 2);
-              if (currentStepIdx === 0 && holdCount === 0) {
-                baselineSamples.length = 0;
+              invalidStreakCount += 1;
+              if (invalidStreakCount >= 3 || detection.faceStatus === 'MULTIPLE_FACES') {
+                holdCount = Math.max(0, holdCount - 1);
+                if (invalidStreakCount >= 12 && currentStepIdx === 0) {
+                  baselineSamples.length = 0;
+                  holdCount = 0;
+                }
+                setCalibProgress(Math.min(100, Math.round((holdCount / targetRequiredFrames) * 100)));
+                showCalmGuidance(detection.guidance || 'Keep your full face visible inside the camera frame.');
               }
-              setCalibProgress(Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100)));
-              setCalibrationError(detection.guidance || 'Center your entire face inside the oval guide.');
             } else {
-              // Temporary tracking loss / lighting dip: hold briefly before decaying progress
+              // Temporary tracking loss / lighting dip: tolerate up to maxTransientMisses without losing progress
+              invalidStreakCount = 0;
               transientMissCount += 1;
               if (transientMissCount > maxTransientMisses) {
                 holdCount = Math.max(0, holdCount - 1);
-                if (currentStepIdx === 0 && holdCount === 0) {
+                if (transientMissCount > maxTransientMisses + 10 && currentStepIdx === 0) {
                   baselineSamples.length = 0;
+                  holdCount = 0;
                 }
-                setCalibProgress(Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100)));
-                setCalibrationError(detection.guidance || 'No face detected in webcam view. Please face the camera directly.');
+                setCalibProgress(Math.min(100, Math.round((holdCount / targetRequiredFrames) * 100)));
+                showCalmGuidance(detection.guidance || 'Keep your face visible in front of the camera.');
               }
             }
           } else {
             transientMissCount = 0;
-            setCalibrationError('');
+            invalidStreakCount = 0;
             const { smoothed, maxSpreadDeg } = smoother.update(detection.orientation);
             setLiveOrientation(smoothed);
 
-            const currentTarget = CALIBRATION_SEQUENCE[currentStepIdx]?.step;
             if (currentTarget) {
               const matches = checkPoseMatch(
                 currentTarget,
@@ -303,21 +333,25 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                 detectedSignRef.current
               );
 
-              // Baseline step requires steady frontal head posture (low frame-to-frame jitter)
-              const baselineStable = currentTarget !== 'LOOK_STRAIGHT' || maxSpreadDeg <= 5.5;
+              // Neutral baseline permits minor natural movement/blinking without rejecting candidates
+              const baselineStable =
+                currentTarget !== 'LOOK_STRAIGHT' ||
+                maxSpreadDeg <= CALIBRATION_THRESHOLDS.maxBaselineSpreadDeg;
 
               if (matches && baselineStable) {
+                unsteadyStreakCount = 0;
+                clearCalmGuidance();
                 holdCount += 1;
                 if (currentTarget === 'LOOK_STRAIGHT') {
                   baselineSamples.push(smoothed);
                 }
-                const pct = Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100));
+                const pct = Math.min(100, Math.round((holdCount / targetRequiredFrames) * 100));
                 setCalibProgress(pct);
 
-                if (holdCount >= requiredHoldFrames) {
+                if (holdCount >= targetRequiredFrames) {
                   const poseForRecord =
                     currentTarget === 'LOOK_STRAIGHT' && baselineSamples.length > 0
-                      ? averageOrientations(baselineSamples)
+                      ? computeRobustBaseline(baselineSamples)
                       : smoothed;
 
                   if (currentTarget === 'LOOK_STRAIGHT') {
@@ -352,14 +386,17 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   }
                 }
               } else {
+                // Hold progress smoothly on brief jitter/natural adjustments instead of resetting baseline
                 if (currentTarget === 'LOOK_STRAIGHT' && !baselineStable && matches) {
-                  setCalibrationError('Hold your head steady in the neutral center position to lock your baseline.');
+                  unsteadyStreakCount += 1;
+                  if (unsteadyStreakCount >= 8) {
+                    showCalmGuidance('Look naturally toward your screen to finish baseline sampling.');
+                  }
+                } else {
+                  unsteadyStreakCount = 0;
+                  holdCount = Math.max(0, holdCount - 1);
+                  setCalibProgress(Math.min(100, Math.round((holdCount / targetRequiredFrames) * 100)));
                 }
-                holdCount = Math.max(0, holdCount - 1);
-                if (currentTarget === 'LOOK_STRAIGHT' && holdCount === 0) {
-                  baselineSamples.length = 0;
-                }
-                setCalibProgress(Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100)));
               }
             }
           }

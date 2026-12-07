@@ -250,9 +250,11 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
               if (detection.faceCount === 0) {
                 noFaceDurationRef.current += 750;
                 partialFaceFramesRef.current = 0;
-                poseSmootherRef.current.reset();
-                poseDevDurationRef.current = 0;
-                setPoseDeviated(false);
+                if (noFaceDurationRef.current >= 2250) {
+                  poseSmootherRef.current.reset();
+                  poseDevDurationRef.current = 0;
+                  setPoseDeviated(false);
+                }
                 if (noFaceDurationRef.current >= Math.min(faceAbsenceThresholdMs, 3500)) {
                   setActiveAlert('Face not visible! Please look at the camera.');
                 }
@@ -324,15 +326,17 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
               let isPoseCurrentlyDeviated = false;
               if (detection.faceCount === 1) {
                 if (!detection.poseValid) {
-                  // Do not misclassify forehead-only / partial occlusion as head turn
+                  // Never misclassify forehead-only, blinks, or partial occlusion as head turn
                   partialFaceFramesRef.current += 1;
-                  poseDevDurationRef.current = 0;
-                  setPoseDeviated(false);
-                  poseSmootherRef.current.reset();
-                  if (partialFaceFramesRef.current >= 2 && screenShareActive) {
-                    setActiveAlert(
-                      detection.guidance || 'Please keep your eyes, nose, and mouth clearly visible in camera.'
-                    );
+                  if (partialFaceFramesRef.current >= 3) {
+                    poseDevDurationRef.current = 0;
+                    setPoseDeviated(false);
+                    poseSmootherRef.current.reset();
+                    if (screenShareActive) {
+                      setActiveAlert(
+                        detection.guidance || 'Keep your face visible inside the camera frame.'
+                      );
+                    }
                   }
                 } else {
                   partialFaceFramesRef.current = 0;
