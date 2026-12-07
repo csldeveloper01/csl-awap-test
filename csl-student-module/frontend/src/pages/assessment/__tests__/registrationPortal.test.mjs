@@ -96,4 +96,13 @@ test('Registration UI preserves mockup features, removes Drive Link clutter, and
   assert.match(regSource, /sectionReqIdRef\.current/);
   assert.match(regSource, /The verification details do not match this Register \/ Roll Number\./);
   assert.match(apiSource, /res\.data\.assessment_token \|\| res\.data\.token/);
+
+  // Tester bug fixes: BUG-001, BUG-002, BUG-003
+  assert.match(regSource, /<span>Email Address \*<\/span>/);
+  assert.doesNotMatch(regSource, /College Email \*/);
+  assert.match(regSource, /<span>Registered Email Address \*<\/span>/);
+  assert.doesNotMatch(regSource, /Registered College Email/);
+  assert.match(regSource, /useLocation/);
+  assert.match(regSource, /setStep\(resolvedInitialStep\)/);
+  assert.match(regSource, /\[location\.key,\s*initialStep,\s*resolvedInitialStep\]/);
 });

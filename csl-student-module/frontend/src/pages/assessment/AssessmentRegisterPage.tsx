@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, type FormEvent, type ClipboardEvent } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import {
   registerCandidate,
@@ -104,6 +104,7 @@ interface AssessmentRegisterPageProps {
 }
 
 export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPageProps = {}) {
+  const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -171,7 +172,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState<boolean>(false);
 
-  const resolvedInitialStep: 'register' | 'login' | 'recover' | 'select_assessment' | 'resume_attempt' | 'already_completed' =
+  const resolvedInitialStep: 'register' | 'login' | 'recover' | 'select_assessment' =
     initialStep === 'select_assessment'
       ? 'select_assessment'
       : tabParam === 'login'
@@ -183,6 +184,14 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   const [step, setStep] = useState<
     'register' | 'select_assessment' | 'resume_attempt' | 'already_completed' | 'recover' | 'login'
   >(resolvedInitialStep);
+
+  // Synchronize step with route changes (including browser Back/Forward across shared AssessmentRegisterPage routes)
+  const effectiveStep =
+    initialStep === 'select_assessment'
+      ? 'select_assessment'
+      : step === 'select_assessment'
+        ? resolvedInitialStep
+        : step;
 
   // Returning Candidate Sign In State
   const [loginRegNumber, setLoginRegNumber] = useState('');
@@ -211,10 +220,8 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   const [loadingAssessments, setLoadingAssessments] = useState<boolean>(false);
 
   useEffect(() => {
-    if (initialStep === 'select_assessment') {
-      setStep('select_assessment');
-    }
-  }, [initialStep]);
+    setStep(resolvedInitialStep);
+  }, [location.key, initialStep, resolvedInitialStep]);
 
   // Hydrate /assessment/select directly on page refresh if token exists
   const loadEligibleAssessments = useCallback(
@@ -230,7 +237,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
         setCandidateAssessments(resp.assessments);
 
         const openAssessments = resp.assessments.filter((a) => a.user_can_attempt);
-        if (resp.assessments.length === 1 && openAssessments.length === 1 && step !== 'select_assessment') {
+        if (resp.assessments.length === 1 && openAssessments.length === 1 && effectiveStep !== 'select_assessment') {
           const single = openAssessments[0];
           sessionStorage.setItem('csl_assessment_id', single.id);
           navigate(`/assessment/instructions?assessment=${single.id}`);
@@ -250,19 +257,20 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
         setLoadingAssessments(false);
       }
     },
-    [driveCode, eightDigitCode, navigate, step]
+    [driveCode, eightDigitCode, navigate, effectiveStep]
   );
 
   useEffect(() => {
-    if (step === 'select_assessment' && candidateAssessments.length === 0 && !loadingAssessments) {
-      const token =
-        sessionStorage.getItem('csl_assessment_token') ||
-        localStorage.getItem('csl_assessment_token');
-      if (!token) {
-        navigate('/assessment/register', { replace: true });
-        setStep('register');
-        return;
-      }
+    if (effectiveStep !== 'select_assessment') return;
+    const token =
+      sessionStorage.getItem('csl_assessment_token') ||
+      localStorage.getItem('csl_assessment_token');
+    if (!token) {
+      navigate('/assessment/register', { replace: true });
+      setStep('register');
+      return;
+    }
+    if (candidateAssessments.length === 0 && !loadingAssessments) {
       setLoadingAssessments(true);
       getCandidateAssessments()
         .then((resp) => {
@@ -275,7 +283,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
         })
         .finally(() => setLoadingAssessments(false));
     }
-  }, [step, candidateAssessments.length, loadingAssessments, navigate]);
+  }, [effectiveStep, candidateAssessments.length, loadingAssessments, navigate]);
 
   // Resolve initial Drive or Access Code if launched via URL query param
   useEffect(() => {
@@ -666,7 +674,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
       return;
     }
     if (!loginEmail.trim()) {
-      setLoginError('Registered College Email is required.');
+      setLoginError('Registered Email Address is required.');
       return;
     }
     const emailErr = validateEmail(loginEmail);
@@ -693,7 +701,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
       const msg =
         err?.response?.data?.detail ||
         err?.response?.data?.error ||
-        'The Register / Roll Number and Registered College Email do not match our records.';
+        'The Register / Roll Number and Registered Email Address do not match our records.';
       setLoginError(msg);
     } finally {
       setLoginLoading(false);
@@ -787,7 +795,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   // ─────────────────────────────────────────────────────────────────────────────
   // RESUME / ALREADY COMPLETED / SELECT ASSESSMENT SUB-VIEWS
   // ─────────────────────────────────────────────────────────────────────────────
-  if (step === 'resume_attempt' && resumableAttempt) {
+  if (effectiveStep === 'resume_attempt' && resumableAttempt) {
     return (
       <div
         style={{
@@ -903,7 +911,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     );
   }
 
-  if (step === 'already_completed' && resumableAttempt) {
+  if (effectiveStep === 'already_completed' && resumableAttempt) {
     return (
       <div
         style={{
@@ -988,7 +996,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
     );
   }
 
-  if (step === 'select_assessment') {
+  if (effectiveStep === 'select_assessment') {
     return (
       <div
         style={{
@@ -1256,7 +1264,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
   // MAIN PORTAL SHELL (INTEGRATED TWO-COLUMN FULL-PAGE LAYOUT — NO FLOATING CARD)
   // ─────────────────────────────────────────────────────────────────────────────
   const activeAuthTab: 'register' | 'login' | 'recover' =
-    step === 'login' ? 'login' : step === 'recover' ? 'recover' : 'register';
+    effectiveStep === 'login' ? 'login' : effectiveStep === 'recover' ? 'recover' : 'register';
 
   const switchAuthTab = (target: 'register' | 'login' | 'recover') => {
     setError('');
@@ -2107,10 +2115,10 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
                       gap: isCompactDesktop ? '8px 12px' : '10px 14px',
                     }}
                   >
-                    {/* College Email */}
+                    {/* Email Address */}
                     <div>
                       <label htmlFor="email" style={labelStyle}>
-                        <span>College Email *</span>
+                        <span>Email Address *</span>
                       </label>
                       {renderIconPrefixBox(
                         Boolean(fieldErrors.email),
@@ -2411,7 +2419,7 @@ export function AssessmentRegisterPage({ initialStep }: AssessmentRegisterPagePr
 
                 <div>
                   <label htmlFor="login_email" style={labelStyle}>
-                    <span>Registered College Email *</span>
+                    <span>Registered Email Address *</span>
                   </label>
                   {renderIconPrefixBox(
                     false,
