@@ -1,0 +1,191 @@
+[
+  {
+    "step": "GET /health/",
+    "status_code": 200,
+    "total_ms": 411.71,
+    "sql_queries_total": 1,
+    "sql_queries_prod": 1,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 60
+  },
+  {
+    "step": "GET /api/assessment/appearance-config/ (cold)",
+    "status_code": 200,
+    "total_ms": 5.83,
+    "sql_queries_total": 1,
+    "sql_queries_prod": 1,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 35
+  },
+  {
+    "step": "GET /api/assessment/appearance-config/ (warm)",
+    "status_code": 200,
+    "total_ms": 2.12,
+    "sql_queries_total": 1,
+    "sql_queries_prod": 1,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 35
+  },
+  {
+    "step": "GET /api/assessment/colleges/ (cold)",
+    "status_code": 200,
+    "total_ms": 3.94,
+    "sql_queries_total": 2,
+    "sql_queries_prod": 2,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 894
+  },
+  {
+    "step": "GET /api/assessment/colleges/ (warm)",
+    "status_code": 200,
+    "total_ms": 2.68,
+    "sql_queries_total": 2,
+    "sql_queries_prod": 2,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 894
+  },
+  {
+    "step": "POST /api/assessment/register/",
+    "status_code": 201,
+    "total_ms": 14.87,
+    "sql_queries_total": 10,
+    "sql_queries_prod": 8,
+    "sql_time_ms": 6.0,
+    "payload_bytes": 658
+  },
+  {
+    "step": "POST /api/assessment/login/",
+    "status_code": 200,
+    "total_ms": 6.92,
+    "sql_queries_total": 6,
+    "sql_queries_prod": 6,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 609
+  },
+  {
+    "step": "GET /api/assessment/candidate-assessments/ (5 assessments)",
+    "status_code": 200,
+    "total_ms": 29.36,
+    "sql_queries_total": 36,
+    "sql_queries_prod": 36,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 4567
+  },
+  {
+    "step": "POST /api/assessment/start/ (Python: 5 MCQ + 2 Coding)",
+    "status_code": 200,
+    "total_ms": 43.39,
+    "sql_queries_total": 26,
+    "sql_queries_prod": 24,
+    "sql_time_ms": 4.0,
+    "payload_bytes": 4832
+  },
+  {
+    "step": "GET /api/assessment/attempts/:id/",
+    "status_code": 200,
+    "total_ms": 13.94,
+    "sql_queries_total": 17,
+    "sql_queries_prod": 17,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 4587
+  },
+  {
+    "step": "POST /api/assessment/attempts/:id/answer/",
+    "status_code": 200,
+    "total_ms": 6.84,
+    "sql_queries_total": 5,
+    "sql_queries_prod": 3,
+    "sql_time_ms": 4.0,
+    "payload_bytes": 100
+  },
+  {
+    "step": "GET /api/assessment/code/evaluation-cases/",
+    "status_code": 200,
+    "total_ms": 5.61,
+    "sql_queries_total": 6,
+    "sql_queries_prod": 6,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 877
+  },
+  {
+    "step": "POST /api/assessment/code/submit/ (AUTO_BROWSER_EVALUATED)",
+    "status_code": 201,
+    "total_ms": 25.08,
+    "sql_queries_total": 23,
+    "sql_queries_prod": 19,
+    "sql_time_ms": 6.0,
+    "payload_bytes": 1836
+  },
+  {
+    "step": "POST /api/assessment/attempts/:id/heartbeat/",
+    "status_code": 200,
+    "total_ms": 6.27,
+    "sql_queries_total": 5,
+    "sql_queries_prod": 3,
+    "sql_time_ms": 3.0,
+    "payload_bytes": 290
+  },
+  {
+    "step": "POST /api/assessment/attempts/:id/integrity-event/ (TAB_VISIBLE)",
+    "status_code": 200,
+    "total_ms": 8.28,
+    "sql_queries_total": 9,
+    "sql_queries_prod": 7,
+    "sql_time_ms": 3.0,
+    "payload_bytes": 165
+  },
+  {
+    "step": "POST /api/assessment/proctoring/init/",
+    "status_code": 201,
+    "total_ms": 14.33,
+    "sql_queries_total": 15,
+    "sql_queries_prod": 11,
+    "sql_time_ms": 4.0,
+    "payload_bytes": 1051
+  },
+  {
+    "step": "POST /api/assessment/proctoring/:sid/events/ (FACE_DETECTED INFO)",
+    "status_code": 201,
+    "total_ms": 13.08,
+    "sql_queries_total": 13,
+    "sql_queries_prod": 11,
+    "sql_time_ms": 4.0,
+    "payload_bytes": 198
+  },
+  {
+    "step": "POST /api/assessment/proctoring/:sid/events/ (TAB_SWITCHED WARNING)",
+    "status_code": 201,
+    "total_ms": 12.56,
+    "sql_queries_total": 14,
+    "sql_queries_prod": 12,
+    "sql_time_ms": 3.0,
+    "payload_bytes": 198
+  },
+  {
+    "step": "POST /api/assessment/recover/",
+    "status_code": 200,
+    "total_ms": 11.29,
+    "sql_queries_total": 12,
+    "sql_queries_prod": 10,
+    "sql_time_ms": 3.0,
+    "payload_bytes": 901
+  },
+  {
+    "step": "POST /api/assessment/attempts/:id/finalize/",
+    "status_code": 200,
+    "total_ms": 14.64,
+    "sql_queries_total": 11,
+    "sql_queries_prod": 9,
+    "sql_time_ms": 4.0,
+    "payload_bytes": 747
+  },
+  {
+    "step": "GET /api/assessment/attempts/:id/result/",
+    "status_code": 200,
+    "total_ms": 5.59,
+    "sql_queries_total": 6,
+    "sql_queries_prod": 6,
+    "sql_time_ms": 0.0,
+    "payload_bytes": 747
+  }
+]

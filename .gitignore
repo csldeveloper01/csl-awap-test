@@ -49,6 +49,14 @@ lerna-debug.log*
 # Tool & Assistant files
 .freebuff/
 
+# Performance testing raw benchmark dumps
+performance-testing/results/diag_seed.json
+performance-testing/results/*/*_k6.json
+performance-testing/results/*/*_seed.json
+performance-testing/results/*/*_server.json
+performance-testing/results/*/*_row.json
+performance-testing/results/*/*_server.log
+
 # OS generated files
 .DS_Store
 Thumbs.db

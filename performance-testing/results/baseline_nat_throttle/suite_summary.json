@@ -1,0 +1,29 @@
+[
+  {
+    "profile": "100",
+    "threads": 8,
+    "duration_s": 27.1,
+    "k6_exit_code": 99,
+    "http_reqs": 13058,
+    "rps": 502.12,
+    "failed_checks_pct": 46.06,
+    "http_req_failed_pct": 46.06,
+    "http_429": 6014,
+    "http_5xx": 0,
+    "dropped_iters": 0,
+    "func_errors": 0,
+    "py_completed": 23,
+    "java_completed": 22,
+    "p50_ms": 131.42,
+    "p90_ms": 276.21,
+    "p95_ms": 436.18,
+    "p99_ms": 656.17,
+    "reg_p95_ms": 787.26,
+    "start_p95_ms": 774.92,
+    "ans_p95_ms": 829.21,
+    "sub_p95_ms": 836.89,
+    "fin_p95_ms": 701.31,
+    "rss_peak_mb": 0.0,
+    "cpu_pct": 265.18
+  }
+]
