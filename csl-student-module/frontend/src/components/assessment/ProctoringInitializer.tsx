@@ -73,6 +73,21 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
   const [liveOrientation, setLiveOrientation] = useState<HeadOrientation>({ yaw: 0, pitch: 0, roll: 0 });
   const [liveFaceCount, setLiveFaceCount] = useState<number>(0);
   const [liveFaceStatus, setLiveFaceStatus] = useState<FaceQualityStatus>('NO_FACE');
+  const [devDiagnostics, setDevDiagnostics] = useState<{
+    faceDetected: boolean;
+    landmarkCount: number;
+    confidence: number;
+    regions: { leftEye: boolean; rightEye: boolean; nose: boolean; mouth: boolean };
+    rawOrientation: HeadOrientation;
+    baselineOrientation: HeadOrientation;
+    samplesCollected: number;
+    samplesRequired: number;
+    stabilitySpreadDeg: number;
+    elapsedSeconds: number;
+    blockedReason: string;
+    matrixUsed: boolean;
+    videoReadyState: number;
+  } | null>(null);
 
   // Refs for stable stream and calibration baseline persistence across async closures
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -247,6 +262,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
     let unsteadyStreakCount = 0;
     let lastGuidanceShown = '';
     let lastGuidanceAt = 0;
+    const loopStartedAtMs = Date.now();
     const baselineRequiredSamples = 14;
     const poseHoldFrames = 10;
     const maxTransientMisses = 8; // absorb blinks, glasses reflections, and brief tracking dips cleanly
@@ -283,6 +299,31 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
 
           setLiveFaceCount(detection.faceCount);
           setLiveFaceStatus(detection.faceStatus);
+
+          if (import.meta.env.DEV) {
+            setDevDiagnostics({
+              faceDetected: detection.faceCount > 0,
+              landmarkCount: detection.diagnostics?.landmarkCount ?? 0,
+              confidence: detection.confidence,
+              regions: detection.essentialLandmarks || {
+                leftEye: false,
+                rightEye: false,
+                nose: false,
+                mouth: false,
+              },
+              rawOrientation: detection.orientation,
+              baselineOrientation: baselinePoseRef.current,
+              samplesCollected: holdCount,
+              samplesRequired: targetRequiredFrames,
+              stabilitySpreadDeg: 0,
+              elapsedSeconds: Number(((Date.now() - loopStartedAtMs) / 1000).toFixed(1)),
+              blockedReason: detection.poseValid
+                ? 'EVALUATING_POSE'
+                : `${detection.faceStatus} (ready=${detection.diagnostics?.videoReadyState ?? -1}, eyeDist=${detection.diagnostics?.eyeDistance ?? 0})`,
+              matrixUsed: Boolean(detection.diagnostics?.matrixUsed),
+              videoReadyState: detection.diagnostics?.videoReadyState ?? 0,
+            });
+          }
 
           if (!detection.poseValid) {
             setLiveOrientation(smoother.getCurrent());
@@ -337,6 +378,34 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
               const baselineStable =
                 currentTarget !== 'LOOK_STRAIGHT' ||
                 maxSpreadDeg <= CALIBRATION_THRESHOLDS.maxBaselineSpreadDeg;
+
+              if (import.meta.env.DEV) {
+                const blockedReason = matches && baselineStable
+                  ? 'NONE (COLLECTING)'
+                  : !matches
+                    ? `POSE_MISMATCH (${currentTarget}: yaw=${smoothed.yaw}, pitch=${smoothed.pitch}, roll=${smoothed.roll})`
+                    : `SPREAD_EXCEEDED (${maxSpreadDeg} > ${CALIBRATION_THRESHOLDS.maxBaselineSpreadDeg})`;
+                setDevDiagnostics({
+                  faceDetected: true,
+                  landmarkCount: detection.diagnostics?.landmarkCount ?? 0,
+                  confidence: detection.confidence,
+                  regions: detection.essentialLandmarks || {
+                    leftEye: false,
+                    rightEye: false,
+                    nose: false,
+                    mouth: false,
+                  },
+                  rawOrientation: detection.orientation,
+                  baselineOrientation: baselinePoseRef.current,
+                  samplesCollected: holdCount,
+                  samplesRequired: targetRequiredFrames,
+                  stabilitySpreadDeg: maxSpreadDeg,
+                  elapsedSeconds: Number(((Date.now() - loopStartedAtMs) / 1000).toFixed(1)),
+                  blockedReason,
+                  matrixUsed: Boolean(detection.diagnostics?.matrixUsed),
+                  videoReadyState: detection.diagnostics?.videoReadyState ?? 0,
+                });
+              }
 
               if (matches && baselineStable) {
                 unsteadyStreakCount = 0;
@@ -645,7 +714,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                 : 'CSL Sentinel maintains continuous webcam and microphone supervision throughout the assessment. Grant permission once now to complete the 6-pose head calibration and reuse the same live stream into the exam with no second prompt.'}
             </p>
 
-            {cameraError && (
+            {(cameraError || faceEngineError) && (
               <div
                 style={{
                   padding: '12px 16px',
@@ -661,7 +730,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                 }}
               >
                 <IntegrityIcon size={16} color="#991B1B" />
-                <span>{cameraError}</span>
+                <span>{cameraError || faceEngineError}</span>
               </div>
             )}
 
@@ -687,7 +756,7 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
               <button
                 type="button"
                 onClick={handleStartCamera}
-                disabled={cameraStatus === 'INITIALIZING'}
+                disabled={cameraStatus === 'INITIALIZING' || faceEngineStatus === 'INITIALIZING'}
                 style={{
                   padding: '10px 24px',
                   borderRadius: '8px',
@@ -696,7 +765,10 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   color: '#FFFFFF',
                   fontSize: '14px',
                   fontWeight: 700,
-                  cursor: cameraStatus === 'INITIALIZING' ? 'wait' : 'pointer',
+                  cursor:
+                    cameraStatus === 'INITIALIZING' || faceEngineStatus === 'INITIALIZING'
+                      ? 'wait'
+                      : 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '8px',
@@ -706,6 +778,8 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   ? 'Continue to Screen Share →'
                   : cameraStatus === 'INITIALIZING'
                   ? 'Connecting Webcam...'
+                  : faceEngineStatus === 'INITIALIZING'
+                  ? 'Loading Face Engine...'
                   : 'Enable Camera & Start Calibration →'}
               </button>
             </div>
@@ -882,6 +956,27 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
               >
                 <IntegrityIcon size={14} color="#DC2626" />
                 <span>{faceEngineError || calibrationError}</span>
+              </div>
+            )}
+
+            {import.meta.env.DEV && devDiagnostics && (
+              <div
+                data-testid="calibration-dev-diagnostics"
+                style={{
+                  marginTop: '12px',
+                  padding: '10px 12px',
+                  backgroundColor: '#0F172A',
+                  color: '#E2E8F0',
+                  borderRadius: '8px',
+                  fontSize: '11px',
+                  fontFamily: 'monospace',
+                  lineHeight: 1.5,
+                }}
+              >
+                <div><strong>[DEV CALIBRATION DIAGNOSTICS]</strong> Elapsed: {devDiagnostics.elapsedSeconds}s | Video readyState: {devDiagnostics.videoReadyState} | Matrix: {devDiagnostics.matrixUsed ? '4x4' : 'landmark-fallback'}</div>
+                <div>Face: {String(devDiagnostics.faceDetected)} | Landmarks: {devDiagnostics.landmarkCount} | Conf: {devDiagnostics.confidence} | Regions(E/E/N/M): {Number(devDiagnostics.regions.leftEye)}/{Number(devDiagnostics.regions.rightEye)}/{Number(devDiagnostics.regions.nose)}/{Number(devDiagnostics.regions.mouth)}</div>
+                <div>Raw Y/P/R: {devDiagnostics.rawOrientation.yaw}° / {devDiagnostics.rawOrientation.pitch}° / {devDiagnostics.rawOrientation.roll}° | Baseline Y/P/R: {devDiagnostics.baselineOrientation.yaw}° / {devDiagnostics.baselineOrientation.pitch}° / {devDiagnostics.baselineOrientation.roll}°</div>
+                <div>Samples: {devDiagnostics.samplesCollected}/{devDiagnostics.samplesRequired} | Spread: {devDiagnostics.stabilitySpreadDeg}° | Blocked: {devDiagnostics.blockedReason}</div>
               </div>
             )}
           </div>

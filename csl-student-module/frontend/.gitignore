@@ -12,6 +12,7 @@ dist
 dist-ssr
 public/pyodide
 public/java-wasm
+public/mediapipe
 *.local
 
 # Editor directories and files

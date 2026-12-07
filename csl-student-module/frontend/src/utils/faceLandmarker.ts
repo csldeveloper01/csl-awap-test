@@ -32,6 +32,17 @@ export {
 let faceLandmarkerInstance: FaceLandmarker | null = null;
 let initPromise: Promise<FaceLandmarker> | null = null;
 
+export interface DetectionDiagnostics {
+  landmarkCount: number;
+  videoReadyState: number;
+  videoWidth: number;
+  videoHeight: number;
+  matrixUsed: boolean;
+  eyeDistance: number;
+  eyeToMouthSpan: number;
+  faceHeight: number;
+}
+
 export interface DetectionResult {
   faceCount: number;
   hasFace: boolean;
@@ -42,11 +53,26 @@ export interface DetectionResult {
   confidence: number;
   rawLandmarks?: any;
   essentialLandmarks?: LandmarkQualityResult['essentialLandmarks'];
+  diagnostics?: DetectionDiagnostics;
+}
+
+const LOCAL_MEDIAPIPE_WASM_ROOT = '/mediapipe/wasm';
+const PINNED_MEDIAPIPE_WASM_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
+const FACE_LANDMARKER_MODEL_URL =
+  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+async function resolveVisionFileset() {
+  try {
+    return await FilesetResolver.forVisionTasks(LOCAL_MEDIAPIPE_WASM_ROOT);
+  } catch (localErr) {
+    console.warn('Local MediaPipe WASM load failed, falling back to pinned CDN:', localErr);
+    return FilesetResolver.forVisionTasks(PINNED_MEDIAPIPE_WASM_CDN);
+  }
 }
 
 /**
  * Initializes and caches the MediaPipe Face Landmarker instance.
- * Runs completely locally in the browser using WebAssembly.
+ * Uses locally synced WASM assets matched to @mediapipe/tasks-vision@1.2.3 (avoiding @latest LinkError drift).
  */
 export async function getFaceLandmarker(): Promise<FaceLandmarker> {
   if (faceLandmarkerInstance) {
@@ -58,44 +84,44 @@ export async function getFaceLandmarker(): Promise<FaceLandmarker> {
 
   initPromise = (async () => {
     try {
-      const filesetResolver = await FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
-      );
-      const landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
-        baseOptions: {
-          modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
-          delegate: 'GPU',
-        },
-        outputFaceBlendshapes: false,
-        outputFacialTransformationMatrixes: true,
-        runningMode: 'VIDEO',
-        numFaces: 2,
-        minFaceDetectionConfidence: 0.45,
-        minFacePresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
-      });
-      faceLandmarkerInstance = landmarker;
-      return landmarker;
-    } catch (err) {
-      console.warn('FaceLandmarker GPU initialization fallback to CPU:', err);
-      const filesetResolver = await FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
-      );
-      const landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
-        baseOptions: {
-          modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
-          delegate: 'CPU',
-        },
-        outputFaceBlendshapes: false,
-        outputFacialTransformationMatrixes: true,
-        runningMode: 'VIDEO',
-        numFaces: 2,
-        minFaceDetectionConfidence: 0.45,
-        minFacePresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
-      });
-      faceLandmarkerInstance = landmarker;
-      return landmarker;
+      const filesetResolver = await resolveVisionFileset();
+      try {
+        const landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+          baseOptions: {
+            modelAssetPath: FACE_LANDMARKER_MODEL_URL,
+            delegate: 'GPU',
+          },
+          outputFaceBlendshapes: false,
+          outputFacialTransformationMatrixes: true,
+          runningMode: 'VIDEO',
+          numFaces: 2,
+          minFaceDetectionConfidence: 0.45,
+          minFacePresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45,
+        });
+        faceLandmarkerInstance = landmarker;
+        return landmarker;
+      } catch (gpuErr) {
+        console.warn('FaceLandmarker GPU initialization fallback to CPU:', gpuErr);
+        const landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+          baseOptions: {
+            modelAssetPath: FACE_LANDMARKER_MODEL_URL,
+            delegate: 'CPU',
+          },
+          outputFaceBlendshapes: false,
+          outputFacialTransformationMatrixes: true,
+          runningMode: 'VIDEO',
+          numFaces: 2,
+          minFaceDetectionConfidence: 0.45,
+          minFacePresenceConfidence: 0.45,
+          minTrackingConfidence: 0.45,
+        });
+        faceLandmarkerInstance = landmarker;
+        return landmarker;
+      }
+    } catch (fatalErr) {
+      initPromise = null;
+      throw fatalErr;
     }
   })();
 
@@ -195,6 +221,16 @@ export function processVideoFrame(
       guidance: 'Camera feed is initializing...',
       orientation: { yaw: 0, pitch: 0, roll: 0 },
       confidence: 0,
+      diagnostics: {
+        landmarkCount: 0,
+        videoReadyState: videoElement.readyState,
+        videoWidth: videoElement.videoWidth,
+        videoHeight: videoElement.videoHeight,
+        matrixUsed: false,
+        eyeDistance: 0,
+        eyeToMouthSpan: 0,
+        faceHeight: 0,
+      },
     };
   }
 
@@ -202,6 +238,16 @@ export function processVideoFrame(
   const faceCount = result.faceLandmarks ? result.faceLandmarks.length : 0;
   const primaryLandmarks = result.faceLandmarks?.[0];
   const quality = evaluateLandmarkQuality(primaryLandmarks, faceCount);
+  const baseDiag: DetectionDiagnostics = {
+    landmarkCount: primaryLandmarks ? primaryLandmarks.length : 0,
+    videoReadyState: videoElement.readyState,
+    videoWidth: videoElement.videoWidth,
+    videoHeight: videoElement.videoHeight,
+    matrixUsed: Boolean(result.facialTransformationMatrixes && result.facialTransformationMatrixes.length > 0),
+    eyeDistance: Number((quality.metrics?.eyeDistance || 0).toFixed(4)),
+    eyeToMouthSpan: Number((quality.metrics?.eyeToMouthSpan || 0).toFixed(4)),
+    faceHeight: Number((quality.metrics?.faceHeight || 0).toFixed(4)),
+  };
 
   if (faceCount === 0 || !primaryLandmarks) {
     return {
@@ -213,6 +259,7 @@ export function processVideoFrame(
       orientation: { yaw: 0, pitch: 0, roll: 0 },
       confidence: 0,
       essentialLandmarks: quality.essentialLandmarks,
+      diagnostics: baseDiag,
     };
   }
 
@@ -228,6 +275,7 @@ export function processVideoFrame(
       confidence: quality.confidence,
       rawLandmarks: primaryLandmarks,
       essentialLandmarks: quality.essentialLandmarks,
+      diagnostics: baseDiag,
     };
   }
 
@@ -249,6 +297,7 @@ export function processVideoFrame(
     confidence: quality.confidence,
     rawLandmarks: primaryLandmarks,
     essentialLandmarks: quality.essentialLandmarks,
+    diagnostics: baseDiag,
   };
 }
 

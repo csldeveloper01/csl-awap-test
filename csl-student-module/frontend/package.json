@@ -6,7 +6,8 @@
   "scripts": {
     "sync:pyodide": "node scripts/sync-pyodide.mjs",
     "sync:java": "node scripts/sync-java-wasm.mjs",
-    "sync:runtimes": "node scripts/sync-pyodide.mjs && node scripts/sync-java-wasm.mjs",
+    "sync:mediapipe": "node scripts/sync-mediapipe.mjs",
+    "sync:runtimes": "node scripts/sync-pyodide.mjs && node scripts/sync-java-wasm.mjs && node scripts/sync-mediapipe.mjs",
     "postinstall": "npm run sync:runtimes",
     "predev": "npm run sync:runtimes",
     "dev": "vite",
