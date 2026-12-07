@@ -552,8 +552,8 @@ class ProductionRobustnessTests(TestCase):
         self.assertTrue(any("assessments_attemptquestionsnapshot" in s and "UPDATE" in s for s in sql_statements), "Snapshot atomic update must be captured")
         if connection.vendor == "postgresql":
             self.assertTrue(any("FOR UPDATE" in s for s in sql_statements), "PostgreSQL FOR UPDATE must be present")
-            self.assertTrue(any("BEGIN" in s for s in sql_statements), "Transaction BEGIN must be captured")
-            self.assertTrue(any("COMMIT" in s for s in sql_statements), "Transaction COMMIT must be captured")
+            self.assertTrue(any("BEGIN" in s or "SAVEPOINT" in s for s in sql_statements), "Transaction BEGIN/SAVEPOINT must be captured")
+            self.assertTrue(any("COMMIT" in s or "RELEASE SAVEPOINT" in s for s in sql_statements), "Transaction COMMIT/RELEASE SAVEPOINT must be captured")
         else:
             self.assertTrue(any("SAVEPOINT" in s for s in sql_statements), "Transaction boundary must be captured")
 

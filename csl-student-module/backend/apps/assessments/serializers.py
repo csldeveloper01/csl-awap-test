@@ -760,7 +760,21 @@ class StudentCandidateAssessmentSerializer(serializers.ModelSerializer):
     def _get_candidate(self):
         return self.context.get("candidate")
 
+    def _get_attempt_stats(self, obj):
+        stats_map = self.context.get("attempt_stats_by_assessment")
+        if stats_map is not None:
+            return stats_map.get(obj.id) or {
+                "attempts_count": 0,
+                "completed_count": 0,
+                "latest_attempt_id": None,
+                "latest_attempt_state": None,
+            }
+        return None
+
     def get_attempts_count(self, obj):
+        stats = self._get_attempt_stats(obj)
+        if stats is not None:
+            return stats["attempts_count"]
         cand = self._get_candidate()
         if not cand:
             return 0
@@ -772,6 +786,9 @@ class StudentCandidateAssessmentSerializer(serializers.ModelSerializer):
             return False
         if not obj.is_currently_open():
             return False
+        stats = self._get_attempt_stats(obj)
+        if stats is not None:
+            return stats["completed_count"] < obj.max_attempts
         attempts = obj.attempts.filter(candidate=cand)
         completed = attempts.filter(
             state__in=[
@@ -785,6 +802,9 @@ class StudentCandidateAssessmentSerializer(serializers.ModelSerializer):
         return completed < obj.max_attempts
 
     def get_latest_attempt_id(self, obj):
+        stats = self._get_attempt_stats(obj)
+        if stats is not None:
+            return stats["latest_attempt_id"]
         cand = self._get_candidate()
         if not cand:
             return None
@@ -792,6 +812,9 @@ class StudentCandidateAssessmentSerializer(serializers.ModelSerializer):
         return str(att.id) if att else None
 
     def get_latest_attempt_state(self, obj):
+        stats = self._get_attempt_stats(obj)
+        if stats is not None:
+            return stats["latest_attempt_state"]
         cand = self._get_candidate()
         if not cand:
             return None
@@ -804,8 +827,12 @@ class StudentCandidateAssessmentSerializer(serializers.ModelSerializer):
 
     def get_sections(self, obj):
         try:
-            allocs = obj.section_allocations.select_related("section").order_by("order", "id")
-            if allocs.exists():
+            prefetch_cache = getattr(obj, "_prefetched_objects_cache", None)
+            if prefetch_cache and "section_allocations" in prefetch_cache:
+                allocs = sorted(obj.section_allocations.all(), key=lambda a: (a.order, a.id))
+            else:
+                allocs = list(obj.section_allocations.select_related("section").order_by("order", "id"))
+            if allocs:
                 return [
                     {
                         "id": a.section.id,
@@ -929,6 +956,10 @@ class ProctoringSessionSerializer(serializers.ModelSerializer):
         return get_effective_proctoring_policy(obj.assessment_session)
 
     def get_recent_events(self, obj):
-        events = obj.events.order_by("-created_at")[:10]
+        prefetch_cache = getattr(obj, "_prefetched_objects_cache", None)
+        if prefetch_cache and "events" in prefetch_cache:
+            events = sorted(obj.events.all(), key=lambda e: e.created_at, reverse=True)[:10]
+        else:
+            events = obj.events.order_by("-created_at")[:10]
         return ProctoringEventOutputSerializer(events, many=True).data
 

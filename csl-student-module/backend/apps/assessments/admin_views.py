@@ -3856,7 +3856,7 @@ class AdminAttemptGrantRecoveryView(APIView):
 
         with transaction.atomic():
             attempt = get_object_or_404(
-                AssessmentAttempt.objects.select_for_update().select_related("candidate", "assessment"),
+                AssessmentAttempt.objects.select_for_update(of=("self",)).select_related("candidate", "assessment"),
                 pk=pk,
             )
 
@@ -4000,7 +4000,7 @@ class AdminAttemptRevokeView(APIView):
         reason = request.data.get("reason", "").strip() or "Revoked by Administrator."
         with transaction.atomic():
             attempt = get_object_or_404(
-                AssessmentAttempt.objects.select_for_update().select_related("candidate", "assessment"),
+                AssessmentAttempt.objects.select_for_update(of=("self",)).select_related("candidate", "assessment"),
                 pk=pk,
             )
             try:

@@ -881,6 +881,10 @@ class Candidate(models.Model):
             models.UniqueConstraint(fields=["college", "register_number"], name="uniq_candidate_college_regno"),
             models.UniqueConstraint(fields=["email"], name="uniq_candidate_email"),
         ]
+        indexes = [
+            models.Index(fields=["register_number"], name="cand_regno_idx"),
+            models.Index(fields=["college_ref", "register_number"], name="cand_college_regno_idx"),
+        ]
 
     def clean(self):
         if self.email:
@@ -1255,6 +1259,7 @@ class AssessmentAttempt(models.Model):
         indexes = [
             models.Index(fields=["candidate", "state"]),
             models.Index(fields=["candidate", "assessment", "state"]),
+            models.Index(fields=["assessment", "state"], name="attempt_assess_state_idx"),
             models.Index(fields=["state", "deadline"]),
             models.Index(fields=["is_paused", "state"]),
         ]
@@ -1509,8 +1514,9 @@ class IntegrityEvent(models.Model):
     class Meta:
         ordering = ["-server_timestamp"]
         indexes = [
-            models.Index(fields=["attempt", "event_type"]),
             models.Index(fields=["attempt", "event_id"]),
+            models.Index(fields=["attempt", "server_timestamp"], name="integ_att_srvts_idx"),
+            models.Index(fields=["attempt", "event_type", "server_timestamp"], name="integ_att_type_ts_idx"),
             models.Index(fields=["is_reviewed", "server_timestamp"]),
         ]
 
@@ -1950,6 +1956,10 @@ class CodeSubmission(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["attempt", "programming_question", "-submission_sequence"], name="codesub_att_pq_seq_idx"),
+            models.Index(fields=["attempt", "review_status"], name="codesub_att_revstat_idx"),
+        ]
 
     def __str__(self):
         return f"Submission by {self.candidate.full_name} ({self.language}): {self.verdict} ({self.score_awarded} pts)"
@@ -2322,6 +2332,7 @@ class ProctoringEvent(models.Model):
         indexes = [
             models.Index(fields=["proctoring_session", "event_type"]),
             models.Index(fields=["proctoring_session", "event_id"]),
+            models.Index(fields=["proctoring_session", "created_at"], name="procevt_sess_created_idx"),
             models.Index(fields=["severity", "created_at"]),
         ]
 

@@ -15,7 +15,10 @@ import {
   TargetIcon,
 } from '../../components/common/Icons';
 import { clearAttemptCodingDrafts } from '../../utils/codeExecution/draftStorage';
-import { sharedBrowserExecutionAdapter } from '../../utils/codeExecution/BrowserCodeExecutionAdapter';
+import {
+  normalizeCanonicalLanguage,
+  sharedBrowserExecutionAdapter,
+} from '../../utils/codeExecution/BrowserCodeExecutionAdapter';
 import { evaluateDevToolsSignals } from '../../utils/proctoringSignals';
 import {
   getProctoringStreams,
@@ -358,6 +361,25 @@ function AssessmentExamPageContent() {
       if (data.questions && data.questions.length > 0) {
         const firstSec = data.questions[0].section_type || 'GENERAL';
         setActiveSectionTab(firstSec);
+
+        // Staggered background WASM warmup for active coding tracks so compilers are ready before student reaches coding section
+        const neededRuntimes = new Set<'python' | 'java'>();
+        data.questions.forEach((q) => {
+          const pd = q.programming_details;
+          if (!pd) return;
+          const langs: string[] = Array.isArray(pd.allowed_languages) ? pd.allowed_languages : [];
+          langs.forEach((l) => {
+            const c = normalizeCanonicalLanguage(l);
+            if (c === 'python' || c === 'java') {
+              neededRuntimes.add(c);
+            }
+          });
+        });
+        Array.from(neededRuntimes).forEach((lang, idx) => {
+          window.setTimeout(() => {
+            sharedBrowserExecutionAdapter.warmup(lang);
+          }, 1000 + idx * 1800);
+        });
       }
 
       // Hydrate answers and save states
@@ -491,10 +513,11 @@ function AssessmentExamPageContent() {
     };
   }, [flushPendingQueue]);
 
-  // Periodic heartbeat every 25 seconds for keep-alive, timer sync, and outage recovery
+  // Periodic heartbeat every ~31 seconds (with +/- 3.5s jitter to avoid synchronized spikes well inside 90s server stale window)
   useEffect(() => {
     if (!attemptId || submitting) return;
 
+    const jitteredIntervalMs = 28000 + Math.floor(Math.random() * 7000);
     const interval = setInterval(async () => {
       if (!navigator.onLine) {
         setIsOffline(true);
@@ -530,7 +553,7 @@ function AssessmentExamPageContent() {
           console.warn('Heartbeat check warning:', err?.response?.status);
         }
       }
-    }, 25000);
+    }, jitteredIntervalMs);
 
     return () => clearInterval(interval);
   }, [attemptId, submitting, getPendingQueue, flushPendingQueue, navigate]);

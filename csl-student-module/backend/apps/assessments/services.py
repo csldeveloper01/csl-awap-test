@@ -937,19 +937,31 @@ def start_assessment_for_candidate(candidate: Candidate, assessment: Assessment 
     if not is_simulation:
         if assessment and assessment.code == "CSL-INITIAL-01" and locked_candidate.college_ref:
             assessment.eligible_colleges.add(locked_candidate.college_ref)
-        has_restricted_colleges = assessment.eligible_colleges.exists()
-        has_restricted_candidates = assessment.eligible_candidates.exists()
 
-        is_directly_eligible = (
-            assessment.eligible_candidates.filter(id=locked_candidate.id).exists()
-            if has_restricted_candidates
-            else False
+        prefetch_cache = getattr(assessment, "_prefetched_objects_cache", None)
+        if prefetch_cache and "eligible_colleges" in prefetch_cache:
+            eligible_college_ids = {c.id for c in assessment.eligible_colleges.all()}
+        else:
+            eligible_college_ids = set(assessment.eligible_colleges.values_list("id", flat=True))
+        has_restricted_colleges = bool(eligible_college_ids)
+        is_college_eligible = bool(
+            locked_candidate.college_ref_id and locked_candidate.college_ref_id in eligible_college_ids
         )
-        is_college_eligible = (
-            bool(locked_candidate.college_ref and assessment.eligible_colleges.filter(id=locked_candidate.college_ref_id).exists())
-            if has_restricted_colleges
-            else False
-        )
+
+        # Skip querying eligible_candidates unless college check wasn't already satisfied or candidate restrictions exist
+        if is_college_eligible:
+            has_restricted_candidates = False
+            is_directly_eligible = False
+        else:
+            candidate_ids = set(assessment.eligible_candidates.values_list("id", flat=True)[:1])
+            has_restricted_candidates = bool(candidate_ids)
+            is_directly_eligible = bool(
+                has_restricted_candidates
+                and (
+                    locked_candidate.id in candidate_ids
+                    or assessment.eligible_candidates.filter(id=locked_candidate.id).exists()
+                )
+            )
         is_open_to_all = (not has_restricted_colleges) and (not has_restricted_candidates)
 
         if not (is_directly_eligible or is_college_eligible or is_open_to_all):
@@ -1158,6 +1170,14 @@ def start_assessment_for_candidate(candidate: Candidate, assessment: Assessment 
         prog = getattr(q, "programming_details", None)
         prog_data = {}
         if prog:
+            tc_prefetch = getattr(prog, "_prefetched_objects_cache", None)
+            if tc_prefetch and "test_cases" in tc_prefetch:
+                active_tcs = sorted(
+                    (tc for tc in prog.test_cases.all() if tc.is_active),
+                    key=lambda tc: (tc.order, tc.created_at),
+                )
+            else:
+                active_tcs = list(prog.test_cases.filter(is_active=True).order_by("order", "created_at"))
             prog_data = {
                 "marks": q.marks or 10,
                 "problem_statement": prog.problem_statement or q.prompt,
@@ -1181,7 +1201,7 @@ def start_assessment_for_candidate(candidate: Candidate, assessment: Assessment 
                         "explanation": tc.explanation or "",
                         "order": tc.order,
                     }
-                    for tc in prog.test_cases.filter(is_active=True).order_by("order", "created_at")
+                    for tc in active_tcs
                 ],
             }
 
@@ -1241,7 +1261,18 @@ def save_candidate_answer(attempt_or_id, question_order: int, selected_option: s
 
     with transaction.atomic():
         locked_attempt = (
-            AssessmentAttempt.objects.select_for_update()
+            AssessmentAttempt.objects.select_for_update(of=("self",))
+            .only(
+                "id",
+                "candidate_id",
+                "assessment_id",
+                "state",
+                "deadline",
+                "is_paused",
+                "paused_at",
+                "total_paused_seconds",
+                "max_disconnection_grace_seconds",
+            )
             .filter(id=attempt_id)
             .first()
         )
@@ -1899,7 +1930,7 @@ def get_attempt_coding_evaluation_summary(attempt):
 
 
 @transaction.atomic
-def recalculate_attempt_coding_scores(attempt_or_id):
+def recalculate_attempt_coding_scores(attempt_or_id, locked_attempt=None, preloaded_snapshots=None, preloaded_marks_map=None):
     """
     Recalculates authoritative coding_score, total_score, percentage, section_scores,
     coding snapshot correctness, and transitions attempt state cleanly without
@@ -1908,21 +1939,34 @@ def recalculate_attempt_coding_scores(attempt_or_id):
     from .models import CodeSubmission, AttemptQuestionSnapshot
 
     attempt_id = attempt_or_id.id if isinstance(attempt_or_id, AssessmentAttempt) else attempt_or_id
-    locked_attempt = (
-        AssessmentAttempt.objects.select_for_update(of=("self",))
-        .select_related("assessment", "config")
-        .filter(id=attempt_id)
-        .first()
-    )
+    if locked_attempt is None:
+        locked_attempt = (
+            AssessmentAttempt.objects.select_for_update(of=("self",))
+            .select_related("assessment", "config")
+            .filter(id=attempt_id)
+            .first()
+        )
     if not locked_attempt:
         return None
 
-    snapshots = list(locked_attempt.question_snapshots.select_related("question__programming_details").all())
-    marks_map = {}
-    if locked_attempt.assessment_id:
-        for alloc in locked_attempt.assessment.section_allocations.select_related("section").all():
-            marks_map[alloc.section.code.upper()] = alloc.marks_per_question
-            marks_map[alloc.section.name.upper()] = alloc.marks_per_question
+    if preloaded_snapshots is not None:
+        snapshots = list(preloaded_snapshots)
+    else:
+        snapshots = list(locked_attempt.question_snapshots.select_related("question__programming_details").all())
+
+    if preloaded_marks_map is not None:
+        marks_map = preloaded_marks_map
+    else:
+        marks_map = {}
+        if locked_attempt.assessment_id:
+            prefetch_cache = getattr(locked_attempt.assessment, "_prefetched_objects_cache", None)
+            if prefetch_cache and "section_allocations" in prefetch_cache:
+                allocs = locked_attempt.assessment.section_allocations.all()
+            else:
+                allocs = locked_attempt.assessment.section_allocations.select_related("section").all()
+            for alloc in allocs:
+                marks_map[alloc.section.code.upper()] = alloc.marks_per_question
+                marks_map[alloc.section.name.upper()] = alloc.marks_per_question
 
     authoritative_subs_by_pq = get_authoritative_code_submissions(locked_attempt)
     authoritative_subs_by_qid = {

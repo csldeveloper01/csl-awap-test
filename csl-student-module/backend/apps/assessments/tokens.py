@@ -74,7 +74,10 @@ class CandidateAssessmentAuthentication(BaseAuthentication):
         is_simulation = bool(data.get("is_simulation", False))
 
         try:
-            candidate = Candidate.objects.get(id=candidate_id)
+            candidate = (
+                Candidate.objects.select_related("college_ref", "department_ref", "section_ref")
+                .get(id=candidate_id)
+            )
         except Candidate.DoesNotExist:
             raise exceptions.AuthenticationFailed("Candidate identity not found.")
 

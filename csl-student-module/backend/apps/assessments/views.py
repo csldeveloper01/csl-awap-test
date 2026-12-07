@@ -20,6 +20,7 @@ from .models import (
     CollegeSection,
     Assessment,
     AssessmentAttempt,
+    AttemptQuestionSnapshot,
     IntegrityEvent,
     AssessmentConfig,
     QuestionBank,
@@ -69,11 +70,32 @@ from .tokens import (
 )
 from .throttles import (
     CandidateAuthBurstThrottle,
+    CandidateLoginThrottle,
+    CandidateLoginIdentityThrottle,
     CandidateRecoveryThrottle,
+    CandidateRecoveryIdentityThrottle,
+    CandidateRegisterIdentityThrottle,
     CandidatePublicReadThrottle,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_cache_get(key, default=None):
+    try:
+        from django.core.cache import cache
+        val = cache.get(key)
+        return default if val is None else val
+    except Exception:
+        return default
+
+
+def _safe_cache_set(key, value, timeout=60):
+    try:
+        from django.core.cache import cache
+        cache.set(key, value, timeout=timeout)
+    except Exception:
+        pass
 
 
 class StudentCollegesListView(APIView):
@@ -89,6 +111,14 @@ class StudentCollegesListView(APIView):
         search = (request.query_params.get("search") or "").strip()[:100]
         drive_code = (request.query_params.get("drive_code") or request.query_params.get("code") or "").strip()[:64]
         include_inactive = request.query_params.get("include_inactive", "").lower() in ("true", "1")
+
+        if not search and not drive_code and not include_inactive:
+            from .signals import PUBLIC_COLLEGES_CACHE_KEY
+            cached = _safe_cache_get(PUBLIC_COLLEGES_CACHE_KEY)
+            if cached is not None:
+                resp = Response(cached)
+                resp["Cache-Control"] = "public, max-age=60"
+                return resp
 
         qs = College.objects.all() if include_inactive else College.objects.exclude(is_active=False)
         # Fallback: If no colleges found with is_active!=False but colleges exist in the database,
@@ -114,7 +144,13 @@ class StudentCollegesListView(APIView):
             )
 
         colleges = qs.order_by("name")[:1000]
-        return Response(StudentCollegeOptionSerializer(colleges, many=True).data)
+        data = StudentCollegeOptionSerializer(colleges, many=True).data
+        resp = Response(data)
+        if not search and not drive_code and not include_inactive:
+            from .signals import PUBLIC_COLLEGES_CACHE_KEY
+            _safe_cache_set(PUBLIC_COLLEGES_CACHE_KEY, data, timeout=60)
+            resp["Cache-Control"] = "public, max-age=60"
+        return resp
 
 
 class StudentCollegeDepartmentsListView(APIView):
@@ -125,6 +161,13 @@ class StudentCollegeDepartmentsListView(APIView):
     throttle_classes = [CandidatePublicReadThrottle]
 
     def get(self, request, college_id):
+        from .signals import public_college_departments_cache_key
+        cache_key = public_college_departments_cache_key(college_id)
+        cached = _safe_cache_get(cache_key)
+        if cached is not None:
+            resp = Response(cached)
+            resp["Cache-Control"] = "public, max-age=60"
+            return resp
         college = College.objects.filter(id=college_id, is_active=True).first()
         if not college:
             return Response(
@@ -137,7 +180,11 @@ class StudentCollegeDepartmentsListView(APIView):
             .annotate(annotated_sections_count=Count("sections", filter=Q(sections__is_active=True), distinct=True))
             .order_by("name")
         )
-        return Response(StudentDepartmentOptionSerializer(depts, many=True).data)
+        data = StudentDepartmentOptionSerializer(depts, many=True).data
+        _safe_cache_set(cache_key, data, timeout=60)
+        resp = Response(data)
+        resp["Cache-Control"] = "public, max-age=60"
+        return resp
 
 
 class StudentDepartmentSectionsListView(APIView):
@@ -148,6 +195,13 @@ class StudentDepartmentSectionsListView(APIView):
     throttle_classes = [CandidatePublicReadThrottle]
 
     def get(self, request, department_id):
+        from .signals import public_dept_sections_cache_key
+        cache_key = public_dept_sections_cache_key(department_id)
+        cached = _safe_cache_get(cache_key)
+        if cached is not None:
+            resp = Response(cached)
+            resp["Cache-Control"] = "public, max-age=60"
+            return resp
         dept = Department.objects.select_related("college").filter(
             id=department_id,
             is_active=True,
@@ -159,7 +213,11 @@ class StudentDepartmentSectionsListView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
         sections = CollegeSection.objects.filter(department=dept, is_active=True).order_by("name")
-        return Response(StudentCollegeSectionOptionSerializer(sections, many=True).data)
+        data = StudentCollegeSectionOptionSerializer(sections, many=True).data
+        _safe_cache_set(cache_key, data, timeout=60)
+        resp = Response(data)
+        resp["Cache-Control"] = "public, max-age=60"
+        return resp
 
 
 class CandidateEligibleAssessmentsView(APIView):
@@ -264,10 +322,48 @@ class CandidateEligibleAssessmentsView(APIView):
                 .order_by("status", "-created_at")
             )
 
+        assessments_list = list(
+            assessments.select_related("pdf_document").prefetch_related("section_allocations__section")
+        )
+
+        attempt_stats_by_assessment = None
+        if candidate and assessments_list:
+            completed_states = {
+                AssessmentAttempt.State.SUBMITTED,
+                AssessmentAttempt.State.TIMED_OUT,
+                AssessmentAttempt.State.FLAGGED_FOR_REVIEW,
+                AssessmentAttempt.State.AUTO_SUBMITTED,
+                AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
+            }
+            attempt_stats_by_assessment = {}
+            assessment_ids = [a.id for a in assessments_list]
+            rows = (
+                AssessmentAttempt.objects.filter(candidate=candidate, assessment_id__in=assessment_ids)
+                .values("id", "assessment_id", "state", "created_at")
+                .order_by("-created_at")
+            )
+            for row in rows:
+                aid = row["assessment_id"]
+                entry = attempt_stats_by_assessment.get(aid)
+                if entry is None:
+                    entry = {
+                        "attempts_count": 0,
+                        "completed_count": 0,
+                        "latest_attempt_id": str(row["id"]),
+                        "latest_attempt_state": row["state"],
+                    }
+                    attempt_stats_by_assessment[aid] = entry
+                entry["attempts_count"] += 1
+                if row["state"] in completed_states:
+                    entry["completed_count"] += 1
+
         serializer = StudentCandidateAssessmentSerializer(
-            assessments,
+            assessments_list,
             many=True,
-            context={"candidate": candidate},
+            context={
+                "candidate": candidate,
+                "attempt_stats_by_assessment": attempt_stats_by_assessment,
+            },
         )
         return Response({
             "candidate": {
@@ -276,10 +372,6 @@ class CandidateEligibleAssessmentsView(APIView):
                 "register_number": candidate.register_number,
                 "college": (candidate.college_ref.name if candidate.college_ref else candidate.college) or "",
                 "college_id": candidate.college_ref_id,
-                "department": (candidate.department_ref.name if candidate.department_ref else candidate.department) or "",
-                "department_id": candidate.department_ref_id,
-                "section": candidate.section_ref.name if candidate.section_ref else "",
-                "section_id": candidate.section_ref_id,
                 "department": (candidate.department_ref.name if candidate.department_ref else candidate.department) or "",
                 "department_id": candidate.department_ref_id,
                 "section": candidate.section_ref.name if candidate.section_ref else "",
@@ -304,7 +396,7 @@ class StudentAttemptRecoveryView(APIView):
     - Increments recovery_count atomically and updates session metadata.
     """
     permission_classes = [AllowAny]
-    throttle_classes = [CandidateRecoveryThrottle]
+    throttle_classes = [CandidateRecoveryThrottle, CandidateRecoveryIdentityThrottle]
 
     def post(self, request):
         reg_no = (request.data.get("register_number") or "").strip().upper()
@@ -322,16 +414,23 @@ class StudentAttemptRecoveryView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Match candidate (non-enumerating error on unknown or mismatched verification details)
+        # Match candidate using indexed exact normalized columns first, with iexact fallback
         from django.db.models import Q
-        candidate = Candidate.objects.filter(
-            register_number__iexact=reg_no
-        ).filter(
-            Q(email__iexact=verification_val) | Q(phone_number__iexact=verification_val)
-        ).first()
+        cand_qs = Candidate.objects.select_related("college_ref", "department_ref", "section_ref")
+        candidate = (
+            cand_qs.filter(register_number=reg_no)
+            .filter(Q(email=verification_val) | Q(phone_number=verification_val))
+            .first()
+        )
+        if not candidate:
+            candidate = (
+                cand_qs.filter(register_number__iexact=reg_no)
+                .filter(Q(email__iexact=verification_val) | Q(phone_number__iexact=verification_val))
+                .first()
+            )
 
         if not candidate:
-            cand_by_reg = Candidate.objects.filter(register_number__iexact=reg_no).first()
+            cand_by_reg = Candidate.objects.filter(register_number=reg_no).first() or Candidate.objects.filter(register_number__iexact=reg_no).first()
             if cand_by_reg:
                 if cand_by_reg.is_simulation:
                     return Response(
@@ -361,7 +460,11 @@ class StudentAttemptRecoveryView(APIView):
             )
 
         with transaction.atomic():
-            attempts_qs = AssessmentAttempt.objects.select_for_update().filter(candidate=candidate)
+            attempts_qs = (
+                AssessmentAttempt.objects.select_for_update(of=("self",))
+                .select_related("assessment", "config")
+                .filter(candidate=candidate)
+            )
             if attempt_id:
                 try:
                     attempt = attempts_qs.filter(id=attempt_id).first()
@@ -643,7 +746,7 @@ class CandidateRegisterView(APIView):
     Returns secure, signed assessment token for subsequent requests.
     """
     permission_classes = [AllowAny]
-    throttle_classes = [CandidateAuthBurstThrottle]
+    throttle_classes = [CandidateAuthBurstThrottle, CandidateRegisterIdentityThrottle]
 
     def post(self, request):
         serializer = CandidateRegistrationSerializer(data=request.data)
@@ -790,16 +893,21 @@ class CandidateRegisterView(APIView):
                     return Response({"detail": f"Drive '{target_drive.name}' is invite-only. A valid invitation link or access code is required."}, status=status.HTTP_403_FORBIDDEN)
 
         with transaction.atomic():
-            # Check existing candidate by email, or by college + register number
-            existing_candidate = Candidate.objects.select_for_update().filter(email=email).first()
+            from django.db.models import Q
+            # Single locked lookup covering email, (college_ref, register_number), and register_number priority
+            matched_candidates = list(
+                Candidate.objects.select_for_update(of=("self",))
+                .select_related("college_ref", "department_ref", "section_ref")
+                .filter(Q(email=email) | Q(register_number=reg_no))
+            )
+            existing_candidate = next((c for c in matched_candidates if c.email == email), None)
             if not existing_candidate:
-                existing_candidate = Candidate.objects.select_for_update().filter(
-                    college_ref=college_obj, register_number=reg_no
-                ).first()
+                existing_candidate = next(
+                    (c for c in matched_candidates if c.college_ref_id == college_obj.id and c.register_number == reg_no),
+                    None,
+                )
             if not existing_candidate:
-                existing_candidate = Candidate.objects.select_for_update().filter(
-                    register_number=reg_no
-                ).first()
+                existing_candidate = next((c for c in matched_candidates if c.register_number == reg_no), None)
 
             if existing_candidate:
                 # Active candidate & institution check
@@ -1437,7 +1545,7 @@ class AttemptStateView(APIView):
             AssessmentAttempt.objects.select_related(
                 "candidate", "candidate__college_ref", "assessment", "config"
             ).prefetch_related(
-                "question_snapshots",
+                "question_snapshots__question__programming_details",
                 "assessment__section_allocations__section",
             ),
             id=attempt_id,
@@ -1497,15 +1605,24 @@ class AttemptHeartbeatView(APIView):
     - Resumes paused timer upon reconnect
     - Gracefully pauses timer if explicit disconnect reported
     - Enforces timeout server-side
-    - Throttled to prevent request storms
+    - Avoids exclusive row locks on routine steady-state heartbeats
     """
     authentication_classes = [CandidateAssessmentAuthentication]
     permission_classes = [AllowAny]
 
-    @transaction.atomic
     def post(self, request, attempt_id):
         attempt = (
-            AssessmentAttempt.objects.select_for_update()
+            AssessmentAttempt.objects.only(
+                "id",
+                "candidate_id",
+                "state",
+                "deadline",
+                "is_paused",
+                "paused_at",
+                "total_paused_seconds",
+                "max_disconnection_grace_seconds",
+                "last_heartbeat",
+            )
             .filter(id=attempt_id)
             .first()
         )
@@ -1516,13 +1633,9 @@ class AttemptHeartbeatView(APIView):
             return Response({"detail": "Access forbidden: you do not own this attempt."}, status=status.HTTP_403_FORBIDDEN)
 
         now = timezone.now()
+        action = (request.data.get("action") or "").lower()
 
-        if attempt.state in [
-            AssessmentAttempt.State.SUBMITTED,
-            AssessmentAttempt.State.COMPLETED_PENDING_MANUAL_EVALUATION,
-            AssessmentAttempt.State.TIMED_OUT,
-            AssessmentAttempt.State.FLAGGED_FOR_REVIEW,
-        ]:
+        if attempt.state in AssessmentAttempt.TERMINAL_STATES:
             return Response(
                 {
                     "status": "finalized",
@@ -1535,56 +1648,102 @@ class AttemptHeartbeatView(APIView):
                 status=status.HTTP_200_OK,
             )
 
-        if attempt.is_expired():
-            attempt = finalize_assessment_attempt(attempt, final_state=AssessmentAttempt.State.TIMED_OUT)
+        # Fast-path non-locking update for routine steady-state heartbeats
+        if not attempt.is_paused and action != "pause" and not attempt.is_expired():
+            updated = AssessmentAttempt.objects.filter(
+                id=attempt_id,
+                state=attempt.state,
+                is_paused=False,
+            ).update(last_heartbeat=now, updated_at=now)
+            if updated:
+                return Response(
+                    {
+                        "status": "ok",
+                        "attempt_id": str(attempt.id),
+                        "state": attempt.state,
+                        "remaining_seconds": attempt.get_remaining_seconds(),
+                        "server_time": now.isoformat(),
+                        "is_paused": False,
+                        "total_paused_seconds": attempt.total_paused_seconds,
+                        "max_disconnection_grace_seconds": attempt.max_disconnection_grace_seconds,
+                        "deadline": attempt.deadline.isoformat() if attempt.deadline else None,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+        # Stateful pause / resume / expiration transitions acquire row lock atomically
+        with transaction.atomic():
+            attempt = (
+                AssessmentAttempt.objects.select_for_update(of=("self",))
+                .select_related("assessment", "config")
+                .filter(id=attempt_id)
+                .first()
+            )
+            if not attempt:
+                return Response({"detail": "Attempt not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            if attempt.state in AssessmentAttempt.TERMINAL_STATES:
+                return Response(
+                    {
+                        "status": "finalized",
+                        "attempt_id": str(attempt.id),
+                        "state": attempt.state,
+                        "remaining_seconds": 0,
+                        "server_time": now.isoformat(),
+                        "is_paused": False,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            if attempt.is_expired():
+                attempt = finalize_assessment_attempt(attempt, final_state=AssessmentAttempt.State.TIMED_OUT)
+                return Response(
+                    {
+                        "status": "expired",
+                        "attempt_id": str(attempt.id),
+                        "state": attempt.state,
+                        "remaining_seconds": 0,
+                        "server_time": now.isoformat(),
+                        "is_paused": False,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            if action == "pause":
+                if not attempt.is_paused:
+                    attempt.pause_attempt(at_time=now)
+                    IntegrityEvent.objects.create(
+                        attempt=attempt,
+                        event_type=IntegrityEvent.EventType.TAB_HIDDEN,
+                        metadata={"reason": "CLIENT_OFFLINE_PAUSE", "paused_at": now.isoformat()},
+                    )
+            else:
+                if attempt.is_paused:
+                    credited = attempt.resume_attempt(at_time=now)
+                    if credited > 0:
+                        IntegrityEvent.objects.create(
+                            attempt=attempt,
+                            event_type=IntegrityEvent.EventType.RECONNECTED,
+                            metadata={"credited_seconds": credited, "source": "HEARTBEAT_RESUME"},
+                        )
+                else:
+                    attempt.last_heartbeat = now
+                    attempt.save(update_fields=["last_heartbeat", "updated_at"])
+
             return Response(
                 {
-                    "status": "expired",
+                    "status": "ok",
                     "attempt_id": str(attempt.id),
                     "state": attempt.state,
-                    "remaining_seconds": 0,
+                    "remaining_seconds": attempt.get_remaining_seconds(),
                     "server_time": now.isoformat(),
-                    "is_paused": False,
+                    "is_paused": attempt.is_paused,
+                    "total_paused_seconds": attempt.total_paused_seconds,
+                    "max_disconnection_grace_seconds": attempt.max_disconnection_grace_seconds,
+                    "deadline": attempt.deadline.isoformat() if attempt.deadline else None,
                 },
                 status=status.HTTP_200_OK,
             )
-
-        action = request.data.get("action", "").lower()
-        if action == "pause":
-            if not attempt.is_paused:
-                attempt.pause_attempt(at_time=now)
-                IntegrityEvent.objects.create(
-                    attempt=attempt,
-                    event_type=IntegrityEvent.EventType.TAB_HIDDEN,
-                    metadata={"reason": "CLIENT_OFFLINE_PAUSE", "paused_at": now.isoformat()},
-                )
-        else:
-            if attempt.is_paused:
-                credited = attempt.resume_attempt(at_time=now)
-                if credited > 0:
-                    IntegrityEvent.objects.create(
-                        attempt=attempt,
-                        event_type=IntegrityEvent.EventType.RECONNECTED,
-                        metadata={"credited_seconds": credited, "source": "HEARTBEAT_RESUME"},
-                    )
-            else:
-                attempt.last_heartbeat = now
-                attempt.save(update_fields=["last_heartbeat", "updated_at"])
-
-        return Response(
-            {
-                "status": "ok",
-                "attempt_id": str(attempt.id),
-                "state": attempt.state,
-                "remaining_seconds": attempt.get_remaining_seconds(),
-                "server_time": now.isoformat(),
-                "is_paused": attempt.is_paused,
-                "total_paused_seconds": attempt.total_paused_seconds,
-                "max_disconnection_grace_seconds": attempt.max_disconnection_grace_seconds,
-                "deadline": attempt.deadline.isoformat() if attempt.deadline else None,
-            },
-            status=status.HTTP_200_OK,
-        )
 
 
 class SyncAnswersView(APIView):
@@ -1622,7 +1781,8 @@ class SyncAnswersView(APIView):
 
         with transaction.atomic():
             locked_attempt = (
-                AssessmentAttempt.objects.select_for_update()
+                AssessmentAttempt.objects.select_for_update(of=("self",))
+                .only("id", "state")
                 .filter(id=attempt.id)
                 .first()
             )
@@ -1630,6 +1790,7 @@ class SyncAnswersView(APIView):
                 return Response({"detail": "Attempt is no longer active."}, status=status.HTTP_400_BAD_REQUEST)
 
             snapshots = {s.question_order: s for s in locked_attempt.question_snapshots.select_for_update().all()}
+            dirty_snapshots = []
             for item in answers:
                 if not isinstance(item, dict):
                     continue
@@ -1639,8 +1800,14 @@ class SyncAnswersView(APIView):
                     snap = snapshots[q_order]
                     snap.selected_option = sel_opt
                     snap.answered_at = now
-                    snap.save(update_fields=["selected_option", "answered_at", "updated_at"])
+                    snap.updated_at = now
+                    dirty_snapshots.append(snap)
                     synced_orders.append(q_order)
+            if dirty_snapshots:
+                AttemptQuestionSnapshot.objects.bulk_update(
+                    dirty_snapshots,
+                    ["selected_option", "answered_at", "updated_at"],
+                )
 
         return Response(
             {
@@ -1673,7 +1840,8 @@ class RecordIntegrityEventView(APIView):
 
         with transaction.atomic():
             attempt = (
-                AssessmentAttempt.objects.select_for_update()
+                AssessmentAttempt.objects.select_for_update(of=("self",))
+                .select_related("assessment", "config")
                 .filter(id=attempt_id)
                 .first()
             )
@@ -2218,7 +2386,10 @@ class StudentCodeEvaluationCasesView(APIView):
         except (TypeError, ValueError):
             return Response({"detail": "Invalid question_id."}, status=status.HTTP_400_BAD_REQUEST)
 
-        attempt = get_object_or_404(AssessmentAttempt, id=attempt_id)
+        attempt = get_object_or_404(
+            AssessmentAttempt.objects.select_related("assessment", "config"),
+            id=attempt_id,
+        )
         if not verify_attempt_ownership(request, attempt):
             return Response({"detail": "Access forbidden: you do not own this assessment attempt."}, status=status.HTTP_403_FORBIDDEN)
         if attempt.state in AssessmentAttempt.TERMINAL_STATES or attempt.is_expired():
@@ -2229,28 +2400,34 @@ class StudentCodeEvaluationCasesView(APIView):
             return Response({"detail": f"Question {question_id} does not belong to attempt {attempt.id}."}, status=status.HTTP_400_BAD_REQUEST)
 
         from .models import ProgrammingQuestion
-        prog_q = ProgrammingQuestion.objects.filter(question_id=question_id).first()
         prog_data = snapshot.programming_data or {}
         raw_cases = prog_data.get("test_cases")
-        if not raw_cases and prog_q:
-            raw_cases = [
-                {
-                    "id": str(tc.id),
-                    "input_text": tc.input_text or "",
-                    "expected_output": tc.expected_output or "",
-                    "is_public": tc.is_public,
-                    "visibility_scope": getattr(tc, "visibility_scope", "SAMPLE" if tc.is_public else "HIDDEN"),
-                    "comparison_mode": getattr(tc, "comparison_mode", "INHERIT") or "INHERIT",
-                    "marks_weightage": tc.marks_weightage,
-                    "explanation": tc.explanation if tc.is_public else "",
-                }
-                for tc in prog_q.test_cases.filter(is_active=True).order_by("order", "created_at")
-            ]
+        prog_q = None
+        if not raw_cases or not prog_data.get("comparison_mode") or not prog_data.get("marks"):
+            prog_q = (
+                ProgrammingQuestion.objects.select_related("question")
+                .filter(question_id=question_id)
+                .first()
+            )
+            if not raw_cases and prog_q:
+                raw_cases = [
+                    {
+                        "id": str(tc.id),
+                        "input_text": tc.input_text or "",
+                        "expected_output": tc.expected_output or "",
+                        "is_public": tc.is_public,
+                        "visibility_scope": getattr(tc, "visibility_scope", "SAMPLE" if tc.is_public else "HIDDEN"),
+                        "comparison_mode": getattr(tc, "comparison_mode", "INHERIT") or "INHERIT",
+                        "marks_weightage": tc.marks_weightage,
+                        "explanation": tc.explanation if tc.is_public else "",
+                    }
+                    for tc in prog_q.test_cases.filter(is_active=True).order_by("order", "created_at")
+                ]
 
         max_marks = float(prog_data.get("marks") or (prog_q.question.marks if prog_q else 1) or 1)
         if attempt.assessment_id:
             sec_code = (snapshot.section_type or "CODING") or "CODING"
-            alloc = attempt.assessment.section_allocations.filter(section__code__iexact=sec_code).first()
+            alloc = attempt.assessment.section_allocations.filter(section__code__iexact=sec_code).only("marks_per_question").first()
             if alloc and alloc.marks_per_question:
                 max_marks = float(alloc.marks_per_question)
 
@@ -2334,7 +2511,8 @@ class StudentCodeSubmitView(APIView):
 
         with transaction.atomic():
             attempt = (
-                AssessmentAttempt.objects.select_for_update()
+                AssessmentAttempt.objects.select_for_update(of=("self",))
+                .select_related("assessment", "config")
                 .filter(id=attempt_id)
                 .first()
             )
@@ -2347,10 +2525,13 @@ class StudentCodeSubmitView(APIView):
             if attempt.is_expired():
                 return Response({"detail": "Assessment time has expired. Submission is no longer permitted."}, status=status.HTTP_403_FORBIDDEN)
 
-            # Validate question belongs to this attempt
-            snapshot = attempt.question_snapshots.filter(question_id=question_id).first()
+            # Validate question belongs to this attempt and preload snapshots for score recalculation
+            all_snapshots = list(
+                attempt.question_snapshots.select_related("question__programming_details").all()
+            )
+            snapshot = next((s for s in all_snapshots if s.question_id == question_id), None)
             has_legacy_question = bool(
-                not attempt.question_snapshots.exists()
+                not all_snapshots
                 and attempt.assessment_id
                 and attempt.assessment.questions.filter(id=question_id).exists()
             )
@@ -2360,7 +2541,12 @@ class StudentCodeSubmitView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            prog_q = ProgrammingQuestion.objects.filter(question_id=question_id).first()
+            prog_q = (
+                ProgrammingQuestion.objects.select_related("question")
+                .prefetch_related("test_cases")
+                .filter(question_id=question_id)
+                .first()
+            )
             is_coding_snapshot = bool(
                 snapshot
                 and (
@@ -2391,13 +2577,16 @@ class StudentCodeSubmitView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            # Determine question max marks from frozen allocation or QuestionBank
+            # Determine question max marks from frozen allocation or QuestionBank (reusing allocations for recalculation)
             max_marks = float(getattr(prog_q.question, "marks", 1) or 1)
+            marks_map = {}
             if attempt.assessment_id:
-                sec_code = (snapshot.section_type if snapshot else "CODING") or "CODING"
-                alloc = attempt.assessment.section_allocations.filter(section__code__iexact=sec_code).first()
-                if alloc and alloc.marks_per_question:
-                    max_marks = float(alloc.marks_per_question)
+                sec_code = ((snapshot.section_type if snapshot else "CODING") or "CODING").strip().upper()
+                for alloc in attempt.assessment.section_allocations.select_related("section").all():
+                    marks_map[alloc.section.code.upper()] = alloc.marks_per_question
+                    marks_map[alloc.section.name.upper()] = alloc.marks_per_question
+                if marks_map.get(sec_code):
+                    max_marks = float(marks_map[sec_code])
 
             # Sanitize optional browser execution metadata and explicitly mark untrusted
             sanitized_meta = {}
@@ -2529,13 +2718,14 @@ class StudentCodeSubmitView(APIView):
                 compile_out = ""
                 sanitized_eval_summary = {}
 
-            # Lookup existing test case objects for safe relational linking without leaking hidden test details back
-            tc_by_id = {str(tc.id): tc for tc in prog_q.test_cases.all()}
+            # Use prefetched test_cases for relational linking without re-querying DB
+            prefetched_tcs = list(prog_q.test_cases.all())
+            tc_by_id = {str(tc.id): tc for tc in prefetched_tcs}
             public_ids = {
                 str(tc.get("id"))
                 for tc in ((snapshot.programming_data or {}).get("test_cases", []) if snapshot else [])
                 if tc.get("is_public") or tc.get("visibility_scope") == "SAMPLE"
-            } or {str(tc.id) for tc in prog_q.test_cases.filter(is_public=True)}
+            } or {str(tc.id) for tc in prefetched_tcs if tc.is_public}
 
             max_seq = (
                 CodeSubmission.objects.filter(attempt=attempt, programming_question=prog_q)
@@ -2613,7 +2803,12 @@ class StudentCodeSubmitView(APIView):
                 snapshot.answered_at = timezone.now()
                 snapshot.save(update_fields=["answered_at", "updated_at"])
 
-            recalculate_attempt_coding_scores(attempt)
+            recalculate_attempt_coding_scores(
+                attempt,
+                locked_attempt=attempt,
+                preloaded_snapshots=all_snapshots,
+                preloaded_marks_map=marks_map if attempt.assessment_id else None,
+            )
 
         if submission.review_status == CodeSubmission.ReviewStatus.AUTO_BROWSER_EVALUATED:
             eval_state = "AUTO_EVALUATED"
@@ -2677,7 +2872,7 @@ class CandidateLoginView(APIView):
     or previous attempt state with a valid assessment token.
     """
     permission_classes = [AllowAny]
-    throttle_classes = [CandidateRecoveryThrottle]
+    throttle_classes = [CandidateLoginThrottle, CandidateLoginIdentityThrottle]
 
     def post(self, request):
         raw_reg = (request.data.get("register_number") or "").strip()
@@ -2696,8 +2891,12 @@ class CandidateLoginView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        cand_qs = Candidate.objects.select_related("college_ref", "department_ref", "section_ref")
         if raw_reg and raw_email:
-            cand_by_reg = Candidate.objects.filter(register_number__iexact=raw_reg).first()
+            cand_by_reg = (
+                cand_qs.filter(register_number=raw_reg.upper()).first()
+                or cand_qs.filter(register_number__iexact=raw_reg).first()
+            )
             if not cand_by_reg:
                 return Response(
                     {"detail": "The Register / Roll Number and Registered College Email do not match our records."},
@@ -2720,9 +2919,10 @@ class CandidateLoginView(APIView):
                 )
             cand = cand_by_reg
         else:
-            cand = Candidate.objects.filter(
-                Q(register_number__iexact=identifier) | Q(email__iexact=identifier.lower())
-            ).first()
+            cand = (
+                cand_qs.filter(Q(register_number=identifier.upper()) | Q(email=identifier.lower())).first()
+                or cand_qs.filter(Q(register_number__iexact=identifier) | Q(email__iexact=identifier.lower())).first()
+            )
 
             if not cand:
                 return Response(
@@ -2957,13 +3157,16 @@ class ProctoringSessionInitView(APIView):
         if not attempt_id:
             return Response({"detail": "attempt_id is required."}, status=status.HTTP_400_BAD_REQUEST)
 
-        attempt = get_object_or_404(AssessmentAttempt, id=attempt_id)
+        attempt = get_object_or_404(
+            AssessmentAttempt.objects.select_related("candidate", "assessment", "config"),
+            id=attempt_id,
+        )
         auth_error = _authorize_proctoring_attempt(request, attempt)
         if auth_error is not None:
             return auth_error
 
         with transaction.atomic():
-            session, created = ProctoringSession.objects.select_for_update().get_or_create(
+            session, created = ProctoringSession.objects.select_for_update(of=("self",)).select_related("calibration").get_or_create(
                 assessment_session=attempt,
                 defaults={
                     "student": attempt.candidate,
@@ -2990,13 +3193,16 @@ class ProctoringSessionInitView(APIView):
                 session.save(update_fields=["face_calibration_status", "updated_at"])
 
             if created:
-                ProctoringEvent.objects.create(
+                init_ev = ProctoringEvent.objects.create(
                     proctoring_session=session,
                     event_type=ProctoringEvent.EventType.SESSION_INITIALIZED,
                     severity=ProctoringEvent.Severity.INFO,
                     metadata={"client_agent": request.headers.get("User-Agent", "")[:150]},
                 )
+                session._prefetched_objects_cache = getattr(session, "_prefetched_objects_cache", {})
+                session._prefetched_objects_cache["events"] = [init_ev]
 
+        session.assessment_session = attempt
         serializer = ProctoringSessionSerializer(session)
         return Response(serializer.data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
@@ -3199,8 +3405,29 @@ class ProctoringEventIngestView(APIView):
     authentication_classes = [CandidateAssessmentAuthentication]
     permission_classes = [AllowAny]
 
+    _POLICY_OR_RISK_EVENTS = {
+        ProctoringEvent.EventType.FACE_NOT_DETECTED,
+        ProctoringEvent.EventType.MULTIPLE_FACES_DETECTED,
+        ProctoringEvent.EventType.HEAD_ORIENTATION_DEVIATION,
+        ProctoringEvent.EventType.CAMERA_DISCONNECTED,
+        ProctoringEvent.EventType.SCREEN_SHARE_STOPPED,
+        ProctoringEvent.EventType.SCREEN_SHARE_INTERRUPTED,
+        ProctoringEvent.EventType.TAB_SWITCHED,
+        ProctoringEvent.EventType.FULLSCREEN_EXITED,
+        ProctoringEvent.EventType.CLIPBOARD_PASTE_ATTEMPT,
+        ProctoringEvent.EventType.PAGE_UNLOAD_ATTEMPT,
+        ProctoringEvent.EventType.DEVTOOLS_DETECTED,
+    }
+
     def post(self, request, session_id):
-        session = get_object_or_404(ProctoringSession, id=session_id)
+        session = get_object_or_404(
+            ProctoringSession.objects.select_related(
+                "assessment_session__assessment",
+                "assessment_session__config",
+                "assessment_session__candidate",
+            ),
+            id=session_id,
+        )
         auth_error = _authorize_proctoring_attempt(request, session.assessment_session)
         if auth_error is not None:
             return auth_error
@@ -3233,9 +3460,32 @@ class ProctoringEventIngestView(APIView):
                 "risk_level": session.risk_level,
             }, status=status.HTTP_200_OK)
 
+        if ev_type not in self._POLICY_OR_RISK_EVENTS:
+            ev = ProctoringEvent.objects.create(
+                proctoring_session=session,
+                event_type=ev_type,
+                severity=severity,
+                timestamp=ts,
+                event_id=event_id,
+                metadata=metadata,
+            )
+            occurrence_count = session.events.filter(event_type=ev_type).count()
+            att_state = session.assessment_session.state
+            return Response({
+                "status": "recorded",
+                "event_id": ev.id,
+                "event_type": ev.event_type,
+                "risk_score": session.risk_score,
+                "risk_level": session.risk_level,
+                "occurrence_count": occurrence_count,
+                "auto_submitted": att_state == AssessmentAttempt.State.AUTO_SUBMITTED,
+                "attempt_state": att_state,
+                "auto_submitted_reason": "",
+            }, status=status.HTTP_201_CREATED)
+
         with transaction.atomic():
             locked_attempt = (
-                AssessmentAttempt.objects.select_for_update()
+                AssessmentAttempt.objects.select_for_update(of=("self",))
                 .select_related("assessment", "config")
                 .get(id=session.assessment_session_id)
             )
@@ -3470,7 +3720,17 @@ class PublicAppearanceConfigView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        from .signals import PUBLIC_APPEARANCE_CACHE_KEY
+        cached = _safe_cache_get(PUBLIC_APPEARANCE_CACHE_KEY)
+        if cached is not None:
+            resp = Response(cached, status=status.HTTP_200_OK)
+            resp["Cache-Control"] = "public, max-age=60"
+            return resp
         config = AssessmentConfig.objects.filter(is_active=True).order_by("-updated_at").first()
         enabled = bool(getattr(config, "enable_advanced_animations", True)) if config else True
-        return Response({"enable_advanced_animations": enabled}, status=status.HTTP_200_OK)
+        payload = {"enable_advanced_animations": enabled}
+        _safe_cache_set(PUBLIC_APPEARANCE_CACHE_KEY, payload, timeout=60)
+        resp = Response(payload, status=status.HTTP_200_OK)
+        resp["Cache-Control"] = "public, max-age=60"
+        return resp
 

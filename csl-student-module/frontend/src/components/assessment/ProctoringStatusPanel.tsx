@@ -207,14 +207,12 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
         const landmarker = await getFaceLandmarker();
         if (isCancelled) return;
 
-        const loop = (timestamp: number) => {
+        const loop = () => {
           if (isCancelled) return;
+          const timestamp = performance.now();
+          lastFrameProcessTime.current = timestamp;
 
-          // Throttle to every 750ms to keep CPU / battery usage low
-          if (timestamp - lastFrameProcessTime.current >= 750) {
-            lastFrameProcessTime.current = timestamp;
-
-            if (videoRef.current && videoRef.current.readyState >= 2) {
+          if (videoRef.current && videoRef.current.readyState >= 2) {
               const detection = processVideoFrame(landmarker, videoRef.current, timestamp);
               setFaceCount(detection.faceCount);
 
@@ -325,13 +323,14 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
                 lastPeriodicSnapshotRef.current = now;
                 captureAndUploadSnapshot('periodic_routine_audit');
               }
-            }
           }
 
-          animFrameRef.current = requestAnimationFrame(loop);
+          if (!isCancelled) {
+            animFrameRef.current = window.setTimeout(loop, 750);
+          }
         };
 
-        animFrameRef.current = requestAnimationFrame(loop);
+        animFrameRef.current = window.setTimeout(loop, 750);
       } catch (err) {
         console.warn('Face monitoring loop setup error:', err);
       }
@@ -341,7 +340,7 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
 
     return () => {
       isCancelled = true;
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (animFrameRef.current) window.clearTimeout(animFrameRef.current);
     };
   }, [session.id, screenShareActive, cameraStream]);
 
