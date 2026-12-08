@@ -3,12 +3,8 @@ import {
   getFaceLandmarker,
   processVideoFrame,
   checkPoseMatch,
-  PoseSmoother,
-  computeRobustBaseline,
-  CALIBRATION_THRESHOLDS,
   CALIBRATION_SEQUENCE,
   type HeadOrientation,
-  type FaceQualityStatus,
 } from '../../utils/faceLandmarker';
 import {
   initProctoringSession,
@@ -72,22 +68,6 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
   const [calibProgress, setCalibProgress] = useState<number>(0);
   const [liveOrientation, setLiveOrientation] = useState<HeadOrientation>({ yaw: 0, pitch: 0, roll: 0 });
   const [liveFaceCount, setLiveFaceCount] = useState<number>(0);
-  const [liveFaceStatus, setLiveFaceStatus] = useState<FaceQualityStatus>('NO_FACE');
-  const [devDiagnostics, setDevDiagnostics] = useState<{
-    faceDetected: boolean;
-    landmarkCount: number;
-    confidence: number;
-    regions: { leftEye: boolean; rightEye: boolean; nose: boolean; mouth: boolean };
-    rawOrientation: HeadOrientation;
-    baselineOrientation: HeadOrientation;
-    samplesCollected: number;
-    samplesRequired: number;
-    stabilitySpreadDeg: number;
-    elapsedSeconds: number;
-    blockedReason: string;
-    matrixUsed: boolean;
-    videoReadyState: number;
-  } | null>(null);
 
   // Refs for stable stream and calibration baseline persistence across async closures
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -251,193 +231,68 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
     }
   };
 
-  // Step 3: Run Guided 6-Pose Head Calibration with practical tolerances & robust baseline sampling
+  // Step 3: Run Guided 6-Pose Head Calibration
   const startCalibrationLoop = (landmarker: any) => {
     setCalibrationStatus('INITIALIZING');
     setCalibrationError('');
     let currentStepIdx = 0;
     let holdCount = 0;
-    let transientMissCount = 0;
-    let invalidStreakCount = 0;
-    let unsteadyStreakCount = 0;
-    let lastGuidanceShown = '';
-    let lastGuidanceAt = 0;
-    const loopStartedAtMs = Date.now();
-    const baselineRequiredSamples = 14;
-    const poseHoldFrames = 10;
-    const maxTransientMisses = 8; // absorb blinks, glasses reflections, and brief tracking dips cleanly
-    const smoother = new PoseSmoother(0.32, 16, 6);
-    const baselineSamples: HeadOrientation[] = [];
+    const requiredHoldFrames = 20; // ~600-800ms of sustained correct pose
     calibResultsRef.current = [];
     baselinePoseRef.current = { yaw: 0, pitch: 0, roll: 0 };
     detectedSignRef.current = { yaw: 0, pitch: 0 };
-
-    const showCalmGuidance = (msg: string) => {
-      const nowMs = Date.now();
-      if (msg === lastGuidanceShown && nowMs - lastGuidanceAt < 900) return;
-      if (lastGuidanceShown && msg !== lastGuidanceShown && nowMs - lastGuidanceAt < 900) return;
-      lastGuidanceShown = msg;
-      lastGuidanceAt = nowMs;
-      setCalibrationError(msg);
-    };
-
-    const clearCalmGuidance = () => {
-      if (lastGuidanceShown) {
-        lastGuidanceShown = '';
-        setCalibrationError('');
-      }
-    };
 
     const loop = () => {
       try {
         if (videoRef.current && videoRef.current.readyState >= 2) {
           const now = performance.now();
           const detection = processVideoFrame(landmarker, videoRef.current, now);
-          const currentTarget = CALIBRATION_SEQUENCE[currentStepIdx]?.step;
-          const targetRequiredFrames =
-            currentTarget === 'LOOK_STRAIGHT' ? baselineRequiredSamples : poseHoldFrames;
 
           setLiveFaceCount(detection.faceCount);
-          setLiveFaceStatus(detection.faceStatus);
 
-          if (import.meta.env.DEV) {
-            setDevDiagnostics({
-              faceDetected: detection.faceCount > 0,
-              landmarkCount: detection.diagnostics?.landmarkCount ?? 0,
-              confidence: detection.confidence,
-              regions: detection.essentialLandmarks || {
-                leftEye: false,
-                rightEye: false,
-                nose: false,
-                mouth: false,
-              },
-              rawOrientation: detection.orientation,
-              baselineOrientation: baselinePoseRef.current,
-              samplesCollected: holdCount,
-              samplesRequired: targetRequiredFrames,
-              stabilitySpreadDeg: 0,
-              elapsedSeconds: Number(((Date.now() - loopStartedAtMs) / 1000).toFixed(1)),
-              blockedReason: detection.poseValid
-                ? 'EVALUATING_POSE'
-                : `${detection.faceStatus} (ready=${detection.diagnostics?.videoReadyState ?? -1}, eyeDist=${detection.diagnostics?.eyeDistance ?? 0})`,
-              matrixUsed: Boolean(detection.diagnostics?.matrixUsed),
-              videoReadyState: detection.diagnostics?.videoReadyState ?? 0,
-            });
-          }
-
-          if (!detection.poseValid) {
-            setLiveOrientation(smoother.getCurrent());
-
-            if (
-              detection.faceStatus === 'FOREHEAD_ONLY' ||
-              detection.faceStatus === 'PARTIAL_OCCLUSION' ||
-              detection.faceStatus === 'OUT_OF_FRAME' ||
-              detection.faceStatus === 'MULTIPLE_FACES'
-            ) {
-              // Reject invalid frames from contributing samples, while smoothing 1-2 frame flicker cleanly
-              transientMissCount = 0;
-              invalidStreakCount += 1;
-              if (invalidStreakCount >= 3 || detection.faceStatus === 'MULTIPLE_FACES') {
-                holdCount = Math.max(0, holdCount - 1);
-                if (invalidStreakCount >= 12 && currentStepIdx === 0) {
-                  baselineSamples.length = 0;
-                  holdCount = 0;
-                }
-                setCalibProgress(Math.min(100, Math.round((holdCount / targetRequiredFrames) * 100)));
-                showCalmGuidance(detection.guidance || 'Keep your full face visible inside the camera frame.');
-              }
-            } else {
-              // Temporary tracking loss / lighting dip: tolerate up to maxTransientMisses without losing progress
-              invalidStreakCount = 0;
-              transientMissCount += 1;
-              if (transientMissCount > maxTransientMisses) {
-                holdCount = Math.max(0, holdCount - 1);
-                if (transientMissCount > maxTransientMisses + 10 && currentStepIdx === 0) {
-                  baselineSamples.length = 0;
-                  holdCount = 0;
-                }
-                setCalibProgress(Math.min(100, Math.round((holdCount / targetRequiredFrames) * 100)));
-                showCalmGuidance(detection.guidance || 'Keep your face visible in front of the camera.');
-              }
-            }
+          if (!detection.hasFace || detection.faceCount > 1) {
+            holdCount = Math.max(0, holdCount - 1);
+            setCalibProgress(Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100)));
+            setCalibrationError(
+              detection.faceCount > 1
+                ? 'Multiple faces detected! Only the candidate may be in front of the camera.'
+                : 'No face detected in webcam view. Please face the camera directly.'
+            );
           } else {
-            transientMissCount = 0;
-            invalidStreakCount = 0;
-            const { smoothed, maxSpreadDeg } = smoother.update(detection.orientation);
-            setLiveOrientation(smoothed);
+            setCalibrationError('');
+            setLiveOrientation(detection.orientation);
 
+            const currentTarget = CALIBRATION_SEQUENCE[currentStepIdx]?.step;
             if (currentTarget) {
               const matches = checkPoseMatch(
                 currentTarget,
-                smoothed,
+                detection.orientation,
                 baselinePoseRef.current,
                 detectedSignRef.current
               );
 
-              // Neutral baseline permits minor natural movement/blinking without rejecting candidates
-              const baselineStable =
-                currentTarget !== 'LOOK_STRAIGHT' ||
-                maxSpreadDeg <= CALIBRATION_THRESHOLDS.maxBaselineSpreadDeg;
-
-              if (import.meta.env.DEV) {
-                const blockedReason = matches && baselineStable
-                  ? 'NONE (COLLECTING)'
-                  : !matches
-                    ? `POSE_MISMATCH (${currentTarget}: yaw=${smoothed.yaw}, pitch=${smoothed.pitch}, roll=${smoothed.roll})`
-                    : `SPREAD_EXCEEDED (${maxSpreadDeg} > ${CALIBRATION_THRESHOLDS.maxBaselineSpreadDeg})`;
-                setDevDiagnostics({
-                  faceDetected: true,
-                  landmarkCount: detection.diagnostics?.landmarkCount ?? 0,
-                  confidence: detection.confidence,
-                  regions: detection.essentialLandmarks || {
-                    leftEye: false,
-                    rightEye: false,
-                    nose: false,
-                    mouth: false,
-                  },
-                  rawOrientation: detection.orientation,
-                  baselineOrientation: baselinePoseRef.current,
-                  samplesCollected: holdCount,
-                  samplesRequired: targetRequiredFrames,
-                  stabilitySpreadDeg: maxSpreadDeg,
-                  elapsedSeconds: Number(((Date.now() - loopStartedAtMs) / 1000).toFixed(1)),
-                  blockedReason,
-                  matrixUsed: Boolean(detection.diagnostics?.matrixUsed),
-                  videoReadyState: detection.diagnostics?.videoReadyState ?? 0,
-                });
-              }
-
-              if (matches && baselineStable) {
-                unsteadyStreakCount = 0;
-                clearCalmGuidance();
+              if (matches) {
                 holdCount += 1;
-                if (currentTarget === 'LOOK_STRAIGHT') {
-                  baselineSamples.push(smoothed);
-                }
-                const pct = Math.min(100, Math.round((holdCount / targetRequiredFrames) * 100));
+                const pct = Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100));
                 setCalibProgress(pct);
 
-                if (holdCount >= targetRequiredFrames) {
-                  const poseForRecord =
-                    currentTarget === 'LOOK_STRAIGHT' && baselineSamples.length > 0
-                      ? computeRobustBaseline(baselineSamples)
-                      : smoothed;
-
+                if (holdCount >= requiredHoldFrames) {
+                  // Calibration step succeeded!
                   if (currentTarget === 'LOOK_STRAIGHT') {
-                    baselinePoseRef.current = poseForRecord;
+                    baselinePoseRef.current = detection.orientation;
                   } else if (currentTarget === 'TURN_RIGHT') {
-                    const diffY = poseForRecord.yaw - baselinePoseRef.current.yaw;
+                    const diffY = detection.orientation.yaw - baselinePoseRef.current.yaw;
                     detectedSignRef.current.yaw = diffY >= 0 ? 1 : -1;
                   } else if (currentTarget === 'LOOK_UP') {
-                    const diffP = poseForRecord.pitch - baselinePoseRef.current.pitch;
+                    const diffP = detection.orientation.pitch - baselinePoseRef.current.pitch;
                     detectedSignRef.current.pitch = diffP >= 0 ? 1 : -1;
                   }
 
                   const stepRecord = {
                     pose: currentTarget,
                     passed: true,
-                    yaw: poseForRecord.yaw,
-                    pitch: poseForRecord.pitch,
+                    yaw: detection.orientation.yaw,
+                    pitch: detection.orientation.pitch,
                     confidence: detection.confidence,
                     timestamp: Date.now(),
                   };
@@ -455,17 +310,8 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                   }
                 }
               } else {
-                // Hold progress smoothly on brief jitter/natural adjustments instead of resetting baseline
-                if (currentTarget === 'LOOK_STRAIGHT' && !baselineStable && matches) {
-                  unsteadyStreakCount += 1;
-                  if (unsteadyStreakCount >= 8) {
-                    showCalmGuidance('Look naturally toward your screen to finish baseline sampling.');
-                  }
-                } else {
-                  unsteadyStreakCount = 0;
-                  holdCount = Math.max(0, holdCount - 1);
-                  setCalibProgress(Math.min(100, Math.round((holdCount / targetRequiredFrames) * 100)));
-                }
+                holdCount = Math.max(0, holdCount - 1);
+                setCalibProgress(Math.min(100, Math.round((holdCount / requiredHoldFrames) * 100)));
               }
             }
           }
@@ -802,21 +648,13 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
                 style={{
                   fontSize: '12px',
                   fontWeight: 700,
-                  backgroundColor: liveFaceCount === 1 && liveFaceStatus === 'VALID' ? '#DCFCE7' : '#FEF3C7',
-                  color: liveFaceCount === 1 && liveFaceStatus === 'VALID' ? '#15803D' : '#B45309',
+                  backgroundColor: liveFaceCount === 1 ? '#DCFCE7' : '#FEF3C7',
+                  color: liveFaceCount === 1 ? '#15803D' : '#B45309',
                   padding: '4px 10px',
                   borderRadius: '999px',
                 }}
               >
-                {liveFaceCount === 1 && liveFaceStatus === 'VALID'
-                  ? 'Face Locked'
-                  : liveFaceStatus === 'FOREHEAD_ONLY'
-                    ? 'Show Full Face'
-                    : liveFaceStatus === 'OUT_OF_FRAME' || liveFaceStatus === 'PARTIAL_OCCLUSION'
-                      ? 'Adjust Position'
-                      : liveFaceCount === 0
-                        ? 'Searching Face...'
-                        : 'Multiple Faces!'}
+                {liveFaceCount === 1 ? 'Face Locked' : liveFaceCount === 0 ? 'Searching Face...' : 'Multiple Faces!'}
               </span>
             </div>
 
@@ -956,27 +794,6 @@ export const ProctoringInitializer: React.FC<ProctoringInitializerProps> = ({
               >
                 <IntegrityIcon size={14} color="#DC2626" />
                 <span>{faceEngineError || calibrationError}</span>
-              </div>
-            )}
-
-            {import.meta.env.DEV && devDiagnostics && (
-              <div
-                data-testid="calibration-dev-diagnostics"
-                style={{
-                  marginTop: '12px',
-                  padding: '10px 12px',
-                  backgroundColor: '#0F172A',
-                  color: '#E2E8F0',
-                  borderRadius: '8px',
-                  fontSize: '11px',
-                  fontFamily: 'monospace',
-                  lineHeight: 1.5,
-                }}
-              >
-                <div><strong>[DEV CALIBRATION DIAGNOSTICS]</strong> Elapsed: {devDiagnostics.elapsedSeconds}s | Video readyState: {devDiagnostics.videoReadyState} | Matrix: {devDiagnostics.matrixUsed ? '4x4' : 'landmark-fallback'}</div>
-                <div>Face: {String(devDiagnostics.faceDetected)} | Landmarks: {devDiagnostics.landmarkCount} | Conf: {devDiagnostics.confidence} | Regions(E/E/N/M): {Number(devDiagnostics.regions.leftEye)}/{Number(devDiagnostics.regions.rightEye)}/{Number(devDiagnostics.regions.nose)}/{Number(devDiagnostics.regions.mouth)}</div>
-                <div>Raw Y/P/R: {devDiagnostics.rawOrientation.yaw}° / {devDiagnostics.rawOrientation.pitch}° / {devDiagnostics.rawOrientation.roll}° | Baseline Y/P/R: {devDiagnostics.baselineOrientation.yaw}° / {devDiagnostics.baselineOrientation.pitch}° / {devDiagnostics.baselineOrientation.roll}°</div>
-                <div>Samples: {devDiagnostics.samplesCollected}/{devDiagnostics.samplesRequired} | Spread: {devDiagnostics.stabilitySpreadDeg}° | Blocked: {devDiagnostics.blockedReason}</div>
               </div>
             )}
           </div>

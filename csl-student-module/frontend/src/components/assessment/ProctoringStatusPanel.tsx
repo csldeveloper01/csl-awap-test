@@ -2,8 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   getFaceLandmarker,
   processVideoFrame,
-  PoseSmoother,
-  evaluateSustainedHeadDeviation,
 } from '../../utils/faceLandmarker';
 import {
   updateProctoringCameraStatus,
@@ -83,20 +81,13 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
   // Deviation timers to avoid false positives & 15s anomaly cooldowns
   const ANOMALY_COOLDOWN_MS = 15000;
   const noFaceDurationRef = useRef<number>(0);
-  const partialFaceFramesRef = useRef<number>(0);
   const multiFaceDurationRef = useRef<number>(0);
   const poseDevDurationRef = useRef<number>(0);
-  const poseDeviatedRef = useRef<boolean>(false);
-  const poseSmootherRef = useRef<PoseSmoother>(new PoseSmoother(0.32));
   const lastFaceNotDetectedSentRef = useRef<number>(0);
   const lastMultiFaceSentRef = useRef<number>(0);
   const lastPoseDevSentRef = useRef<number>(0);
   const lastPeriodicSnapshotRef = useRef<number>(Date.now());
   const lastFrameProcessTime = useRef<number>(0);
-
-  useEffect(() => {
-    poseDeviatedRef.current = poseDeviated;
-  }, [poseDeviated]);
 
   useEffect(() => {
     if (riskScore >= 90 && onViolationThresholdExceeded) {
@@ -249,12 +240,6 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
               );
               if (detection.faceCount === 0) {
                 noFaceDurationRef.current += 750;
-                partialFaceFramesRef.current = 0;
-                if (noFaceDurationRef.current >= 2250) {
-                  poseSmootherRef.current.reset();
-                  poseDevDurationRef.current = 0;
-                  setPoseDeviated(false);
-                }
                 if (noFaceDurationRef.current >= Math.min(faceAbsenceThresholdMs, 3500)) {
                   setActiveAlert('Face not visible! Please look at the camera.');
                 }
@@ -293,8 +278,6 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
               // 2. Multiple Faces Evaluation (>2000ms, 15s cooldown)
               if (detection.faceCount > 1) {
                 multiFaceDurationRef.current += 750;
-                partialFaceFramesRef.current = 0;
-                poseSmootherRef.current.reset();
                 if (multiFaceDurationRef.current >= 2000) {
                   setActiveAlert('Multiple faces detected! Only the registered candidate may be present.');
                   const now = Date.now();
@@ -322,69 +305,32 @@ export const ProctoringStatusPanel: React.FC<ProctoringStatusPanelProps> = ({
                 multiFaceDurationRef.current = 0;
               }
 
-              // 3. Head Pose Deviation Evaluation (only when all essential facial landmarks are valid)
-              let isPoseCurrentlyDeviated = false;
-              if (detection.faceCount === 1) {
-                if (!detection.poseValid) {
-                  // Never misclassify forehead-only, blinks, or partial occlusion as head turn
-                  partialFaceFramesRef.current += 1;
-                  if (partialFaceFramesRef.current >= 3) {
-                    poseDevDurationRef.current = 0;
-                    setPoseDeviated(false);
-                    poseSmootherRef.current.reset();
-                    if (screenShareActive) {
-                      setActiveAlert(
-                        detection.guidance || 'Keep your face visible inside the camera frame.'
-                      );
-                    }
-                  }
-                } else {
-                  partialFaceFramesRef.current = 0;
-                  const { smoothed: smoothedOrientation } = poseSmootherRef.current.update(
-                    detection.orientation
-                  );
-                  const baselineOrientation = session.calibration?.baseline_orientation || {
-                    yaw: 0,
-                    pitch: 0,
-                    roll: 0,
-                  };
-                  const deviation = evaluateSustainedHeadDeviation({
-                    poseValid: true,
-                    orientation: smoothedOrientation,
-                    baseline: baselineOrientation,
-                    wasDeviated: poseDeviatedRef.current,
-                  });
-                  isPoseCurrentlyDeviated = deviation.deviated;
-
-                  if (deviation.deviated) {
-                    poseDevDurationRef.current += 750;
-                    setPoseDeviated(true);
-                    if (poseDevDurationRef.current >= 3500) {
-                      setActiveAlert('Sustained head turn detected. Please focus on your screen.');
-                      const now = Date.now();
-                      if (now - lastPoseDevSentRef.current >= ANOMALY_COOLDOWN_MS) {
-                        lastPoseDevSentRef.current = now;
-                        recordProctoringEvent(session.id, {
-                          event_type: 'HEAD_ORIENTATION_DEVIATION',
-                          severity: 'WARNING',
-                          metadata: {
-                            orientation: smoothedOrientation,
-                            delta_yaw: deviation.diffYaw,
-                            delta_pitch: deviation.diffPitch,
-                          },
-                        }).then((res) => setRiskScore(res.risk_score)).catch(console.error);
-                      }
-                    }
-                  } else {
-                    poseDevDurationRef.current = 0;
-                    setPoseDeviated(false);
-                  }
-
-                  // Clear alert if face is valid, centered, and screen share is active
-                  if (!isPoseCurrentlyDeviated && screenShareActive) {
-                    setActiveAlert('');
+              // 3. Head Pose Deviation Evaluation (>3500ms, 15s cooldown)
+              const yawDev = Math.abs(detection.orientation.yaw);
+              const pitchDev = Math.abs(detection.orientation.pitch);
+              if (yawDev > 25 || pitchDev > 25) {
+                poseDevDurationRef.current += 750;
+                setPoseDeviated(true);
+                if (poseDevDurationRef.current >= 3500) {
+                  setActiveAlert('Sustained head turn detected. Please focus on your screen.');
+                  const now = Date.now();
+                  if (now - lastPoseDevSentRef.current >= ANOMALY_COOLDOWN_MS) {
+                    lastPoseDevSentRef.current = now;
+                    recordProctoringEvent(session.id, {
+                      event_type: 'HEAD_ORIENTATION_DEVIATION',
+                      severity: 'WARNING',
+                      metadata: { orientation: detection.orientation },
+                    }).then((res) => setRiskScore(res.risk_score)).catch(console.error);
                   }
                 }
+              } else {
+                poseDevDurationRef.current = 0;
+                setPoseDeviated(false);
+              }
+
+              // Clear alert if normal
+              if (detection.faceCount === 1 && yawDev <= 25 && pitchDev <= 25 && screenShareActive) {
+                setActiveAlert('');
               }
 
               // 4. Periodic Snapshot every 3 minutes (180,000ms)
