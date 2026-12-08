@@ -167,6 +167,23 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
     [attemptId, draftQuestionKey, language, draftKey]
   );
 
+  // Cohesive Light Stitch IDE default with 1-click Dark IDE toggle persisted per attempt
+  const themeStorageKey = `csl_coding_ide_dark_${attemptId}`;
+  const [ideDark, setIdeDark] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(themeStorageKey) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(themeStorageKey, ideDark ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  }, [themeStorageKey, ideDark]);
+
   const [activeConsoleTab, setActiveConsoleTab] = useState<ConsoleTab>('sample');
   const [selectedSampleIdx, setSelectedSampleIdx] = useState<number>(0);
   const [customInput, setCustomInput] = useState<string>('');
@@ -671,7 +688,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
 
   const isPythonSelected = normalizeCanonicalLanguage(language) === 'python';
   const isJavaSelected = normalizeCanonicalLanguage(language) === 'java';
-  const t = getIdeTokens(false);
+  const t = getIdeTokens(ideDark);
   const sampleCases = details?.sample_test_cases || [];
   const activeSampleIdx = Math.min(selectedSampleIdx, Math.max(0, sampleCases.length - 1));
   const questionMarks = Math.max(1, Number(question.marks) || 1);
@@ -1271,6 +1288,25 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
                 Reset
               </button>
 
+              <button
+                type="button"
+                data-testid="coding-theme-toggle"
+                onClick={() => setIdeDark((v) => !v)}
+                title={ideDark ? 'Switch IDE to Light Theme' : 'Switch IDE to Dark Theme'}
+                style={{
+                  backgroundColor: t.bgSurface,
+                  border: `1px solid ${t.border}`,
+                  color: t.textSecondary,
+                  borderRadius: '7px',
+                  padding: '5px 10px',
+                  fontSize: '11.5px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {ideDark ? 'Light IDE' : 'Dark IDE'}
+              </button>
+
               {!isCompactViewport && (
                 <button
                   type="button"
@@ -1380,7 +1416,7 @@ export const CodingPlaygroundPane: React.FC<CodingPlaygroundPaneProps> = ({
               language={toMonacoLanguage(language)}
               value={sourceCode}
               onChange={(val) => setSourceCode(val || '')}
-              theme="light"
+              theme={ideDark ? 'vs-dark' : 'light'}
               options={{
                 minimap: { enabled: false },
                 fontSize: 13.5,

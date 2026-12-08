@@ -1341,27 +1341,32 @@ function AssessmentExamPageContent() {
         }}
       >
         {/* Left: CSL Typography Logo & Title */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 260px' }}>
           <img
             src={cslTypographyLogo}
             alt="CSL Creator Space Lab"
-            style={{ height: isCompactExamLayout ? '30px' : '34px', width: 'auto', objectFit: 'contain' }}
+            style={{ height: isCompactExamLayout ? '30px' : '34px', width: 'auto', objectFit: 'contain', flexShrink: 0 }}
           />
           <div
             style={{
               height: '28px',
               width: '1px',
               backgroundColor: '#E5E7EB',
+              flexShrink: 0,
             }}
           />
-          <div style={{ minWidth: 0 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <h1
+              data-testid="exam-assessment-title"
               style={{
                 fontSize: isCompactExamLayout ? '15px' : '16px',
                 fontWeight: 800,
                 color: '#0B2E6F',
                 margin: 0,
-                lineHeight: 1.2,
+                lineHeight: 1.25,
+                whiteSpace: 'normal',
+                overflowWrap: 'break-word',
+                wordBreak: 'break-word',
               }}
             >
               {attempt?.assessment_title || 'Initial Assessment'}
@@ -1380,7 +1385,7 @@ function AssessmentExamPageContent() {
         </div>
 
         {/* Center: Proctoring Status Badges (Mockup Shields) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: isCompactExamLayout ? '10px' : '16px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: isCompactExamLayout ? '10px' : '16px', flexWrap: 'wrap', flexShrink: 0 }}>
           {/* Secure Mode */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <div
@@ -2363,11 +2368,13 @@ function AssessmentExamPageContent() {
 
         {/* ─── COLUMN 1: LEFT SECTION & QUESTION LIST (responsive width) ─ */}
         <aside
+          data-testid="mcq-sidebar"
           style={{
-            width: isCompactExamLayout ? '100%' : '228px',
-            minWidth: isCompactExamLayout ? 0 : '228px',
-            maxWidth: isCompactExamLayout ? '100%' : '228px',
-            maxHeight: isCompactExamLayout ? '148px' : undefined,
+            width: isCompactExamLayout ? '100%' : 'clamp(236px, 20vw, 276px)',
+            minWidth: isCompactExamLayout ? 0 : '236px',
+            maxWidth: isCompactExamLayout ? '100%' : '276px',
+            minHeight: 0,
+            maxHeight: isCompactExamLayout ? '340px' : '100%',
             flexShrink: 0,
             backgroundColor: '#FFFFFF',
             borderRadius: '14px',
@@ -2378,14 +2385,19 @@ function AssessmentExamPageContent() {
             overflow: 'hidden',
           }}
         >
-          {/* Top: Section Switcher Tabs */}
+          {/* Top: Section Switcher Tabs (wraps cleanly into 2-column grid and scrolls vertically for 3+ sections) */}
           <div
+            data-testid="mcq-section-switcher"
             style={{
-              padding: '12px',
+              padding: '10px 12px',
               borderBottom: '1px solid #FAF7F3',
               display: 'grid',
-              gridTemplateColumns: `repeat(${Math.max(1, sectionsList.length || 1)}, 1fr)`,
+              gridTemplateColumns: sectionsList.length <= 1 ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))',
               gap: '8px',
+              flexShrink: 0,
+              maxHeight: isCompactExamLayout ? '108px' : 'min(220px, 34vh)',
+              overflowY: 'auto',
+              overscrollBehavior: 'contain',
             }}
           >
             {sectionsList.length > 0 ? (
@@ -2395,6 +2407,7 @@ function AssessmentExamPageContent() {
                 return (
                   <button
                     key={sec.code}
+                    data-testid={`mcq-section-tab-${sec.code}`}
                     onClick={() => {
                       setActiveSectionTab(sec.code);
                       const firstIdx = attempt.questions.findIndex((q) => q.section_type === sec.code);
@@ -2402,7 +2415,9 @@ function AssessmentExamPageContent() {
                         setCurrentIndex(firstIdx);
                       }
                     }}
+                    title={sec.name || sec.code}
                     style={{
+                      minWidth: 0,
                       padding: '8px 6px',
                       borderRadius: '8px',
                       border: isActive ? 'none' : '1px solid #E2E8F0',
@@ -2411,10 +2426,26 @@ function AssessmentExamPageContent() {
                       cursor: 'pointer',
                       textAlign: 'center',
                       transition: 'all 0.15s ease',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
                     }}
                   >
-                    <div style={{ fontSize: '12px', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
-                      <span>{isCoding ? '</>' : '🎯'}</span> {sec.code}
+                    <div
+                      style={{
+                        width: '100%',
+                        minWidth: 0,
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        lineHeight: 1.25,
+                        whiteSpace: 'normal',
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      <span style={{ marginRight: '4px' }}>{isCoding ? '</>' : '🎯'}</span>
+                      <span>{sec.code}</span>
                     </div>
                     <div
                       style={{
@@ -2445,7 +2476,7 @@ function AssessmentExamPageContent() {
           </div>
 
           {/* Section Progress Bar */}
-          <div style={{ padding: '10px 14px', borderBottom: '1px solid #FAF7F3' }}>
+          <div style={{ padding: '10px 14px', borderBottom: '1px solid #FAF7F3', flexShrink: 0 }}>
             <div
               style={{
                 display: 'flex',
@@ -2484,10 +2515,12 @@ function AssessmentExamPageContent() {
 
           {/* Questions Vertical List */}
           <div
+            data-testid="mcq-question-list"
             style={{
               flex: 1,
-              minHeight: 0,
+              minHeight: isCompactExamLayout ? '110px' : 0,
               overflowY: 'auto',
+              overscrollBehavior: 'contain',
               padding: '6px 8px',
               display: 'flex',
               flexDirection: 'column',
@@ -2527,14 +2560,15 @@ function AssessmentExamPageContent() {
                       fontSize: '12px',
                       fontWeight: isSelected ? 800 : 700,
                       color: isSelected ? '#166534' : '#1F2937',
-                      minWidth: '26px',
+                      minWidth: '28px',
+                      flexShrink: 0,
                     }}
                   >
                     Q{secIdx + 1}
                   </span>
 
                   {/* Status Indicator Icon */}
-                  <span style={{ display: 'flex', alignItems: 'center' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
                     {hasAnswer ? (
                       <span
                         style={{
@@ -2580,9 +2614,10 @@ function AssessmentExamPageContent() {
                       fontSize: '11px',
                       color: isSelected ? '#15803D' : '#64748B',
                       fontWeight: isSelected ? 700 : 500,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
+                      minWidth: 0,
+                      whiteSpace: 'normal',
+                      overflowWrap: 'break-word',
+                      lineHeight: 1.25,
                       flex: 1,
                     }}
                     title={sectionsList.find((s) => s.code === q.section_type)?.name || q.section_type || 'General'}
@@ -2597,6 +2632,7 @@ function AssessmentExamPageContent() {
           {/* Bottom Legend */}
           <div
             style={{
+              flexShrink: 0,
               padding: '10px 12px',
               borderTop: '1px solid #FAF7F3',
               backgroundColor: '#FAF7F3',

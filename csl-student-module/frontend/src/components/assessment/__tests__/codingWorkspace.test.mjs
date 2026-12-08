@@ -21,11 +21,13 @@ test('Coding workspace uses dynamic marks/difficulty, keeps drafts independent f
   assert.match(exam, /data-testid="coding-question-counter"/);
   assert.match(exam, /data-testid="coding-header-marks"/);
 
-  // CodingPlaygroundPane must render difficulty, marks, Run vs Submit buttons, and collapsed terminal summary (without Format or Dark Mode toggles)
+  // CodingPlaygroundPane must render difficulty, marks, Dark Mode toggle (keeping Format removed), Run vs Submit buttons, and collapsed terminal summary
   assert.match(pane, /data-testid="coding-difficulty-badge"/);
   assert.match(pane, /data-testid="coding-marks-badge"/);
   assert.doesNotMatch(pane, /data-testid="coding-format-btn"/);
-  assert.doesNotMatch(pane, /data-testid="coding-theme-toggle"/);
+  assert.match(pane, /data-testid="coding-theme-toggle"/);
+  assert.match(pane, /theme=\{ideDark \? 'vs-dark' : 'light'\}/);
+  assert.match(pane, /csl_coding_ide_dark_/);
   assert.match(pane, /data-testid="coding-run-btn"/);
   assert.match(pane, /data-testid="coding-submit-btn"/);
   assert.match(pane, /data-testid="coding-console-resizer"/);
