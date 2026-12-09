@@ -121,6 +121,8 @@ class AdminCollegeListSerializer(serializers.ModelSerializer):
     candidates_count = serializers.SerializerMethodField()
     assigned_assessments_count = serializers.SerializerMethodField()
     active_attempts_count = serializers.SerializerMethodField()
+    active_departments_count = serializers.SerializerMethodField()
+    is_ready = serializers.SerializerMethodField()
 
     class Meta:
         model = College
@@ -147,7 +149,17 @@ class AdminCollegeListSerializer(serializers.ModelSerializer):
             "candidates_count",
             "assigned_assessments_count",
             "active_attempts_count",
+            "active_departments_count",
+            "is_ready",
         ]
+
+    def get_active_departments_count(self, obj):
+        if hasattr(obj, "annotated_active_departments_count"):
+            return obj.annotated_active_departments_count
+        return obj.departments.filter(is_active=True).count()
+
+    def get_is_ready(self, obj):
+        return self.get_active_departments_count(obj) > 0
 
     def get_candidates_count(self, obj):
         if hasattr(obj, "annotated_candidates_count"):
@@ -1156,6 +1168,7 @@ class AdminCandidateSerializer(serializers.ModelSerializer):
     attempts_count = serializers.SerializerMethodField()
     latest_state = serializers.SerializerMethodField()
     latest_score = serializers.SerializerMethodField()
+    latest_max_marks = serializers.SerializerMethodField()
     college_code = serializers.SerializerMethodField()
     department_name = serializers.SerializerMethodField()
     section_name = serializers.SerializerMethodField()
@@ -1182,6 +1195,7 @@ class AdminCandidateSerializer(serializers.ModelSerializer):
             "attempts_count",
             "latest_state",
             "latest_score",
+            "latest_max_marks",
         ]
 
     def get_college_code(self, obj):
@@ -1207,8 +1221,23 @@ class AdminCandidateSerializer(serializers.ModelSerializer):
     def get_latest_score(self, obj):
         if hasattr(obj, "_prefetched_attempts"):
             return obj._prefetched_attempts[0].total_score if obj._prefetched_attempts else None
-        latest = obj.attempts.first()
+        latest = obj.attempts.order_by("-created_at").first()
         return latest.total_score if latest else None
+
+    def get_latest_max_marks(self, obj):
+        if hasattr(obj, "_prefetched_attempts"):
+            latest = obj._prefetched_attempts[0] if obj._prefetched_attempts else None
+        else:
+            latest = obj.attempts.select_related("assessment", "config").order_by("-created_at").first()
+        if not latest:
+            return None
+        if latest.assessment_id and getattr(latest.assessment, "total_marks", None) is not None:
+            return latest.assessment.total_marks
+        if getattr(latest, "snapshot_total_marks", None) is not None:
+            return latest.snapshot_total_marks
+        if latest.config_id and getattr(latest.config, "total_marks", None) is not None:
+            return latest.config.total_marks
+        return None
 
 
 class AdminCandidateAttemptItemSerializer(serializers.ModelSerializer):

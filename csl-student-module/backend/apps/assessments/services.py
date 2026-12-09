@@ -633,6 +633,11 @@ def assign_colleges_to_assessment(assessment: Assessment, college_ids: list, use
         raise ValidationError({"detail": f"Cannot modify college assignments for archived assessment '{assessment.title}'. Please unarchive it first."})
 
     colleges = list(College.objects.filter(id__in=college_ids, is_active=True))
+    unready_colleges = [c.name for c in colleges if not c.departments.filter(is_active=True).exists()]
+    if unready_colleges:
+        raise ValidationError({
+            "detail": f"Setup required — Create at least one active department before assigning: {', '.join(unready_colleges)}."
+        })
     if len(colleges) == 0 and assessment.status in [Assessment.Status.READY, Assessment.Status.SCHEDULED, Assessment.Status.OPEN]:
         raise ValidationError({"detail": f"Assessment in {assessment.status} status must have at least one eligible college assigned."})
 

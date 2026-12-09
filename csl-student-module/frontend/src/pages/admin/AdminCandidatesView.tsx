@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   adminKeys,
@@ -8,9 +8,9 @@ import {
 } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
-import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState } from '../../components/ui';
+import { AsyncButton, PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, useToast } from '../../components/ui';
 import {
-  getAdminCandidates,
+  getAdminCandidatesPaginated,
   getAdminCandidateDetail,
   getAdminColleges,
   toggleAdminCandidateStatus,
@@ -22,6 +22,7 @@ import {
   exportAdvancedStudentData,
   type AdminCandidate,
   type AdminCollege,
+  type PaginatedResponse,
 } from '../../api/admin';
 
 interface AdminCandidatesViewProps {
@@ -30,13 +31,24 @@ interface AdminCandidatesViewProps {
 
 export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProps) {
   const { tokens } = useAdminTheme();
+  const { showToast } = useToast();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [selectedCollegeId, setSelectedCollegeId] = useState<string>('');
+  const [page, setPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(25);
   const [selectedCandidate, setSelectedCandidate] = useState<any | null>(null);
   const [exportingCSV, setExportingCSV] = useState(false);
   const [exportingXLSX, setExportingXLSX] = useState(false);
+  const [togglingRowId, setTogglingRowId] = useState<string | null>(null);
+  const [deletingRowId, setDeletingRowId] = useState<string | null>(null);
+
+  // Reset to page 1 and clear selections when search or institution filter changes
+  useEffect(() => {
+    setPage(1);
+    setSelectedIds([]);
+  }, [debouncedSearch, selectedCollegeId]);
 
   const { data: colleges = [] } = useQuery<AdminCollege[]>({
     queryKey: adminKeys.collegesList(),
@@ -44,16 +56,29 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
     staleTime: 60_000,
   });
 
-  const { data: candidates = [], isLoading: loading, refetch } = useQuery<AdminCandidate[]>({
-    queryKey: adminKeys.candidatesList(debouncedSearch, selectedCollegeId),
+  const {
+    data: candidatesPage,
+    isLoading: loading,
+    isFetching,
+    isPlaceholderData,
+    refetch,
+  } = useQuery<PaginatedResponse<AdminCandidate>>({
+    queryKey: adminKeys.candidatesList(debouncedSearch, selectedCollegeId, page, pageSize),
     queryFn: () =>
-      getAdminCandidates({
+      getAdminCandidatesPaginated({
         search: debouncedSearch || undefined,
         college_id: selectedCollegeId || undefined,
+        page,
+        page_size: pageSize,
       }),
     placeholderData: keepPreviousData,
     staleTime: 45_000,
   });
+
+  const candidates = candidatesPage?.results ?? [];
+  const totalCount = candidatesPage?.count ?? candidates.length;
+  const totalPages = Math.max(1, candidatesPage?.num_pages ?? 1);
+  const currentPage = candidatesPage?.current_page ?? page;
 
   const handleExportXLSX = async () => {
     try {
@@ -65,7 +90,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
         filename: `csl-candidates-${new Date().toISOString().slice(0, 10)}.xlsx`,
       });
     } catch {
-      alert('Failed to export candidate records to XLSX.');
+      showToast({ type: 'error', title: 'Export Failed', message: 'Failed to export candidate records to XLSX.' });
     } finally {
       setExportingXLSX(false);
     }
@@ -95,7 +120,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       });
 
       if (!blob || blob.size === 0) {
-        alert('No candidate records were found to export.');
+        showToast({ type: 'warning', title: 'No Records', message: 'No candidate records were found to export.' });
         return;
       }
 
@@ -103,7 +128,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       if (blob.type.includes('application/json')) {
         const text = await blob.text();
         const parsed = JSON.parse(text);
-        alert(`Export failed: ${parsed.detail || text}`);
+        showToast({ type: 'error', title: 'Export Failed', message: parsed.detail || text });
         return;
       }
 
@@ -115,6 +140,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
+      showToast({ type: 'success', title: 'CSV Exported', message: 'Filtered candidate records downloaded.' });
     } catch (err: any) {
       let message = 'Failed to export candidate records to CSV.';
       if (err?.response?.data instanceof Blob) {
@@ -128,7 +154,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       } else if (err?.message) {
         message = err.message;
       }
-      alert(message);
+      showToast({ type: 'error', title: 'Export Failed', message });
     } finally {
       setExportingCSV(false);
     }
@@ -187,14 +213,22 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
   };
 
   const handleToggleCandidate = async (candId: string) => {
+    setTogglingRowId(candId);
     try {
       const res = await toggleAdminCandidateStatus(candId);
       patchCandidateInCaches(candId, { is_active: res.is_active });
       if (selectedCandidate && selectedCandidate.id === candId) {
         setSelectedCandidate((prev: any) => (prev ? { ...prev, is_active: res.is_active } : prev));
       }
+      showToast({
+        type: 'success',
+        title: res.is_active ? 'Candidate Activated' : 'Candidate Deactivated',
+        message: res.message || `Candidate status updated.`,
+      });
     } catch {
-      alert('Failed to toggle candidate status.');
+      showToast({ type: 'error', title: 'Status Update Failed', message: 'Failed to toggle candidate status.' });
+    } finally {
+      setTogglingRowId(null);
     }
   };
 
@@ -216,10 +250,12 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
   };
 
   const handleToggleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pageIds = candidates.map((c) => c.id);
     if (e.target.checked) {
-      setSelectedIds(candidates.map((c) => c.id));
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     } else {
-      setSelectedIds([]);
+      const pageSet = new Set(pageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
     }
   };
 
@@ -238,9 +274,13 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
     if (!window.confirm(confirmPrompt)) return;
 
     try {
-      setDeleting(true);
+      setDeletingRowId(cand.id);
       const res = await deleteAdminCandidate(cand.id);
-      alert(res.message);
+      showToast({
+        type: 'success',
+        title: res.action === 'DELETED' ? 'Candidate Deleted' : 'Candidate Anonymized',
+        message: res.message,
+      });
       setSelectedIds((prev) => prev.filter((id) => id !== cand.id));
       if (selectedCandidate?.id === cand.id) {
         setSelectedCandidate(null);
@@ -253,9 +293,13 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
         queryClient.invalidateQueries({ queryKey: adminKeys.candidateDetail(cand.id) });
       }
     } catch (err: any) {
-      alert(err.response?.data?.detail || err.message || 'Failed to delete candidate.');
+      showToast({
+        type: 'error',
+        title: 'Delete Failed',
+        message: err.response?.data?.detail || err.message || 'Failed to delete candidate.',
+      });
     } finally {
-      setDeleting(false);
+      setDeletingRowId(null);
     }
   };
 
@@ -269,7 +313,11 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       setDeleting(true);
       const idsToProcess = [...selectedIds];
       const res = await bulkDeleteAdminCandidates(idsToProcess);
-      alert(res.message);
+      showToast({
+        type: 'success',
+        title: 'Bulk Deletion Complete',
+        message: res.message,
+      });
       setSelectedIds([]);
       if (res.anonymized_count === 0) {
         removeCandidatesFromCaches(idsToProcess);
@@ -280,14 +328,19 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
         queryClient.removeQueries({ queryKey: adminKeys.candidateDetail(id) });
       });
     } catch (err: any) {
-      alert(err.response?.data?.detail || err.message || 'Failed to perform bulk candidate deletion.');
+      showToast({
+        type: 'error',
+        title: 'Bulk Delete Failed',
+        message: err.response?.data?.detail || err.message || 'Failed to perform bulk candidate deletion.',
+      });
     } finally {
       setDeleting(false);
     }
   };
 
-  const isAllSelected = candidates.length > 0 && selectedIds.length === candidates.length;
-  const isPartiallySelected = selectedIds.length > 0 && selectedIds.length < candidates.length;
+  const selectedOnPageCount = candidates.filter((c) => selectedIds.includes(c.id)).length;
+  const isAllSelected = candidates.length > 0 && selectedOnPageCount === candidates.length;
+  const isPartiallySelected = selectedOnPageCount > 0 && selectedOnPageCount < candidates.length;
 
   const activeCandidatesCount = candidates.filter((c) => c.is_active).length;
   const attemptedCandidatesCount = candidates.filter((c) => (c.attempts_count || 0) > 0).length;
@@ -301,42 +354,34 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
         description="Inspect candidate enrollment, institutional affiliations, attempt history, recovery authorizations, and finalized scores."
         actions={
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
+            <AsyncButton
+              variant="secondary"
+              size="sm"
+              isLoading={exportingCSV}
+              loadingText="Exporting CSV..."
               onClick={handleExportCSV}
-              disabled={exportingCSV}
-              className="csl-btn-secondary"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: exportingCSV ? 'not-allowed' : 'pointer',
-              }}
-              title="Download candidate details as CSV"
+              title="Download all filtered candidate details as CSV"
+              icon={
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+              }
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
-              {exportingCSV ? 'Exporting CSV...' : 'Export CSV'}
-            </button>
-            <button
-              type="button"
+              Export CSV
+            </AsyncButton>
+            <AsyncButton
+              variant="primary"
+              size="sm"
+              isLoading={exportingXLSX}
+              loadingText="Exporting XLSX..."
               onClick={handleExportXLSX}
-              disabled={exportingXLSX}
-              className="csl-btn-primary"
-              style={{
-                backgroundColor: '#16A34A',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: exportingXLSX ? 'not-allowed' : 'pointer',
-              }}
-              title="Download candidate details & results as styled Excel workbook"
+              style={{ backgroundColor: '#16A34A', borderColor: '#16A34A' }}
+              title="Download all filtered candidate details & results as styled Excel workbook"
             >
-              {exportingXLSX ? 'Exporting XLSX...' : 'Export XLSX'}
-            </button>
+              Export XLSX
+            </AsyncButton>
           </div>
         }
       />
@@ -349,11 +394,11 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
           gap: '16px',
         }}
       >
-        <OdometerCard label="Total Candidates" value={candidates.length} subtitle="Registered directory" />
-        <OdometerCard label="Active Accounts" value={activeCandidatesCount} subtitle="Eligible to test" accent="green" />
-        <OdometerCard label="With Attempts" value={attemptedCandidatesCount} subtitle="Engaged candidates" accent="blue" />
-        <OdometerCard label="Submitted" value={submittedCandidatesCount} subtitle="Completed latest" accent="green" />
-        <OdometerCard label="In Progress" value={inProgressCandidatesCount} subtitle="Active sessions" accent="amber" />
+        <OdometerCard label="Total Candidates" value={totalCount} subtitle="Matching directory" />
+        <OdometerCard label="Active (Page)" value={activeCandidatesCount} subtitle="Eligible on page" accent="green" />
+        <OdometerCard label="With Attempts" value={attemptedCandidatesCount} subtitle="On current page" accent="blue" />
+        <OdometerCard label="Submitted" value={submittedCandidatesCount} subtitle="On current page" accent="green" />
+        <OdometerCard label="In Progress" value={inProgressCandidatesCount} subtitle="On current page" accent="amber" />
       </div>
 
       {/* Search & Institution Filter Toolbar */}
@@ -453,29 +498,26 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
             >
               Deselect All
             </button>
-            <button
+            <AsyncButton
+              variant="danger"
+              size="sm"
+              isLoading={deleting}
+              loadingText="Deleting..."
               onClick={handleBulkDelete}
-              disabled={deleting}
               style={{
-                padding: '6px 14px',
                 backgroundColor: '#DC2626',
                 color: '#FFFFFF',
                 border: 'none',
-                borderRadius: '8px',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: deleting ? 'not-allowed' : 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
               }}
+              icon={
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+              }
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="3 6 5 6 21 6"></polyline>
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-              </svg>
-              <span>{deleting ? 'Deleting...' : `Delete Selected (${selectedIds.length})`}</span>
-            </button>
+              Delete Selected ({selectedIds.length})
+            </AsyncButton>
           </div>
         </div>
       )}
@@ -618,13 +660,20 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
                       )}
                     </td>
                     <td className="csl-tabular" style={{ padding: '12px 16px', fontWeight: 700, color: tokens.textPrimary }}>
-                      {cand.latest_score !== null && cand.latest_score !== undefined
-                        ? `${cand.latest_score} / 50`
-                        : '—'}
+                      {cand.latest_state === 'COMPLETED_PENDING_MANUAL_EVALUATION' ? (
+                        <span style={{ fontSize: '12px', fontWeight: 600, color: tokens.warningText }}>Pending review</span>
+                      ) : cand.latest_score !== null && cand.latest_score !== undefined ? (
+                        cand.latest_max_marks !== null && cand.latest_max_marks !== undefined
+                          ? `${cand.latest_score} / ${cand.latest_max_marks}`
+                          : `${cand.latest_score}`
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                       <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
                         <button
+                          type="button"
                           onClick={() => handleSelectCandidate(cand.id)}
                           className="csl-btn-secondary"
                           style={{
@@ -635,38 +684,26 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
                         >
                           View Details
                         </button>
-                        <button
+                        <AsyncButton
+                          size="xs"
+                          variant={cand.is_active ? 'danger' : 'success'}
+                          isLoading={togglingRowId === cand.id}
+                          loadingText={cand.is_active ? 'Deactivating...' : 'Activating...'}
                           onClick={() => handleToggleCandidate(cand.id)}
                           title={cand.is_active ? 'Deactivate candidate' : 'Activate candidate'}
-                          style={{
-                            padding: '5px 10px',
-                            backgroundColor: cand.is_active ? tokens.dangerBg : tokens.successBg,
-                            border: `1px solid ${cand.is_active ? tokens.dangerBorder : tokens.successBorder}`,
-                            borderRadius: '6px',
-                            color: cand.is_active ? tokens.dangerText : tokens.successText,
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
                         >
                           {cand.is_active ? 'Deactivate' : 'Activate'}
-                        </button>
-                        <button
+                        </AsyncButton>
+                        <AsyncButton
+                          size="xs"
+                          variant="danger"
+                          isLoading={deletingRowId === cand.id}
+                          loadingText="Deleting..."
                           onClick={() => handleDeleteCandidate(cand)}
                           title="Delete candidate record or anonymize PII"
-                          style={{
-                            padding: '5px 10px',
-                            backgroundColor: tokens.dangerBg,
-                            color: tokens.dangerText,
-                            border: `1px solid ${tokens.dangerBorder}`,
-                            borderRadius: '6px',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
                         >
                           Delete
-                        </button>
+                        </AsyncButton>
                       </div>
                     </td>
                   </tr>
@@ -675,6 +712,100 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
             )}
           </tbody>
         </table>
+
+        {/* Server-Side Pagination Controls */}
+        <div
+          data-testid="candidates-pagination-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+            padding: '12px 16px',
+            borderTop: `1px solid ${tokens.border}`,
+            backgroundColor: tokens.surfaceElevated,
+            fontSize: '12.5px',
+            color: tokens.textSecondary,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+            <span className="csl-tabular">
+              Total: <strong style={{ color: tokens.textPrimary }}>{totalCount}</strong> candidate{totalCount === 1 ? '' : 's'}
+            </span>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              <span>Rows per page:</span>
+              <select
+                aria-label="Rows per page"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                style={{
+                  padding: '4px 8px',
+                  borderRadius: '6px',
+                  border: `1px solid ${tokens.border}`,
+                  backgroundColor: tokens.inputBg,
+                  color: tokens.textPrimary,
+                  fontSize: '12.5px',
+                  cursor: 'pointer',
+                }}
+              >
+                <option value={10}>10</option>
+                <option value={25}>25</option>
+                <option value={50}>50</option>
+              </select>
+            </label>
+            {isFetching && isPlaceholderData && (
+              <span style={{ fontSize: '12px', color: tokens.cslBlue, fontWeight: 500 }}>
+                Loading page...
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setPage(1)}
+              disabled={currentPage <= 1 || isFetching}
+              className="csl-btn-secondary"
+              style={{ padding: '5px 10px', fontSize: '12px', opacity: currentPage <= 1 ? 0.5 : 1 }}
+            >
+              First
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={currentPage <= 1 || isFetching}
+              className="csl-btn-secondary"
+              style={{ padding: '5px 10px', fontSize: '12px', opacity: currentPage <= 1 ? 0.5 : 1 }}
+            >
+              Previous
+            </button>
+            <span className="csl-tabular" style={{ padding: '0 8px', fontWeight: 600, color: tokens.textPrimary }}>
+              Page {currentPage} of {totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={currentPage >= totalPages || isFetching}
+              className="csl-btn-secondary"
+              style={{ padding: '5px 10px', fontSize: '12px', opacity: currentPage >= totalPages ? 0.5 : 1 }}
+            >
+              Next
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage(totalPages)}
+              disabled={currentPage >= totalPages || isFetching}
+              className="csl-btn-secondary"
+              style={{ padding: '5px 10px', fontSize: '12px', opacity: currentPage >= totalPages ? 0.5 : 1 }}
+            >
+              Last
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Candidate Detail Modal */}

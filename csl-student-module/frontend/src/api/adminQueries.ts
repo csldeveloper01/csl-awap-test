@@ -51,7 +51,8 @@ export const adminKeys = {
   collegeDetail: (id: number) => ['admin', 'college', id] as const,
 
   candidatesRoot: ['admin', 'candidates'] as const,
-  candidatesList: (search = '', collegeId = '') => ['admin', 'candidates', search, collegeId] as const,
+  candidatesList: (search = '', collegeId = '', page = 1, pageSize = 25, isActive = '') =>
+    ['admin', 'candidates', { search, collegeId, page, pageSize, isActive }] as const,
   candidateDetail: (id: string) => ['admin', 'candidate', id] as const,
 
   sections: ['admin', 'sections'] as const,
@@ -222,24 +223,47 @@ export function removeCollegesFromCaches(ids: number[]): void {
 }
 
 export function patchCandidateInCaches(candidateId: string, patch: Partial<AdminCandidate>): void {
-  queryClient.setQueriesData<AdminCandidate[]>(
+  queryClient.setQueriesData<AdminCandidate[] | { count: number; results: AdminCandidate[] }>(
     { queryKey: adminKeys.candidatesRoot },
     (prev) => {
-      if (!Array.isArray(prev)) return prev;
-      const idx = prev.findIndex((c) => c.id === candidateId);
-      if (idx === -1) return prev;
-      const next = [...prev];
-      next[idx] = { ...prev[idx], ...patch };
-      return next;
+      if (Array.isArray(prev)) {
+        const idx = prev.findIndex((c) => c.id === candidateId);
+        if (idx === -1) return prev;
+        const next = [...prev];
+        next[idx] = { ...prev[idx], ...patch };
+        return next;
+      }
+      if (prev && typeof prev === 'object' && Array.isArray(prev.results)) {
+        const idx = prev.results.findIndex((c) => c.id === candidateId);
+        if (idx === -1) return prev;
+        const nextResults = [...prev.results];
+        nextResults[idx] = { ...prev.results[idx], ...patch };
+        return { ...prev, results: nextResults };
+      }
+      return prev;
     }
   );
 }
 
 export function removeCandidatesFromCaches(ids: string[]): void {
   const idSet = new Set(ids);
-  queryClient.setQueriesData<AdminCandidate[]>(
+  queryClient.setQueriesData<AdminCandidate[] | { count: number; results: AdminCandidate[] }>(
     { queryKey: adminKeys.candidatesRoot },
-    (prev) => (Array.isArray(prev) ? prev.filter((c) => !idSet.has(c.id)) : prev)
+    (prev) => {
+      if (Array.isArray(prev)) {
+        return prev.filter((c) => !idSet.has(c.id));
+      }
+      if (prev && typeof prev === 'object' && Array.isArray(prev.results)) {
+        const filtered = prev.results.filter((c) => !idSet.has(c.id));
+        const removedCount = prev.results.length - filtered.length;
+        return {
+          ...prev,
+          count: Math.max(0, (prev.count ?? filtered.length) - removedCount),
+          results: filtered,
+        };
+      }
+      return prev;
+    }
   );
 }
 

@@ -34,6 +34,7 @@ def invalidate_department_cache(instance=None, **kwargs):
         cid = getattr(instance, "college_id", None)
         if cid:
             cache.delete(public_college_departments_cache_key(cid))
+        cache.delete(PUBLIC_COLLEGES_CACHE_KEY)
     except Exception:
         pass
 

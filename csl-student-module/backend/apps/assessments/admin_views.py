@@ -318,6 +318,11 @@ class AdminCollegeListView(APIView):
         queryset = College.objects.annotate(
             annotated_candidates_count=Count("candidates", distinct=True),
             annotated_assessments_count=Count("assigned_assessments", distinct=True),
+            annotated_active_departments_count=Count(
+                "departments",
+                filter=Q(departments__is_active=True),
+                distinct=True,
+            ),
             annotated_active_attempts_count=Count(
                 "candidates__attempts",
                 filter=Q(
@@ -711,6 +716,12 @@ class AdminCollegeToggleStatusView(APIView):
 
     def post(self, request, pk):
         college = get_object_or_404(College, pk=pk)
+
+        if not college.departments.filter(is_active=True).exists():
+            return Response(
+                {"detail": "Setup required — Create at least one active department before importing candidates for this college."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         college.is_active = not college.is_active
         college.save(update_fields=["is_active", "updated_at"])
 
@@ -733,6 +744,12 @@ class AdminCollegeImportCandidatesView(APIView):
 
     def post(self, request, pk):
         college = get_object_or_404(College, pk=pk)
+
+        if not college.departments.filter(is_active=True).exists():
+            return Response(
+                {"detail": "Setup required — Create at least one active department before importing candidates for this college."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         file_obj = request.FILES.get("file")
         csv_text = request.data.get("csv_content", "")
@@ -1185,8 +1202,13 @@ class AdminAssessmentAssignCollegesView(APIView):
     permission_classes = [IsCSLAdminUser]
 
     def get(self, request, pk):
+        from django.db.models import Count
         assessment = get_object_or_404(Assessment, pk=pk)
-        colleges = College.objects.filter(is_active=True).order_by("name")
+        colleges = (
+            College.objects.filter(is_active=True)
+            .annotate(active_departments_count=Count("departments", filter=Q(departments__is_active=True), distinct=True))
+            .order_by("name")
+        )
         assigned_ids = list(assessment.eligible_colleges.values_list("id", flat=True))
         return Response({
             "assessment_id": str(assessment.id),
@@ -1199,6 +1221,8 @@ class AdminAssessmentAssignCollegesView(APIView):
                     "name": c.name,
                     "code": c.code,
                     "is_assigned": c.id in assigned_ids,
+                    "active_departments_count": c.active_departments_count,
+                    "is_ready": c.active_departments_count > 0,
                 }
                 for c in colleges
             ],
@@ -1390,7 +1414,20 @@ class AdminCandidateListView(APIView):
             .prefetch_related(
                 Prefetch(
                     "attempts",
-                    queryset=AssessmentAttempt.objects.only("id", "candidate_id", "state", "total_score", "created_at").order_by("-created_at"),
+                    queryset=AssessmentAttempt.objects.select_related("assessment", "config")
+                    .only(
+                        "id",
+                        "candidate_id",
+                        "state",
+                        "total_score",
+                        "snapshot_total_marks",
+                        "assessment_id",
+                        "assessment__total_marks",
+                        "config_id",
+                        "config__total_marks",
+                        "created_at",
+                    )
+                    .order_by("-created_at"),
                     to_attr="_prefetched_attempts",
                 )
             )
@@ -1435,10 +1472,20 @@ class AdminCandidateListView(APIView):
             paginator = Paginator(queryset, page_size)
             page_obj = paginator.get_page(page)
             serializer = AdminCandidateSerializer(page_obj.object_list, many=True)
+
+            def _page_url(target_page):
+                q = request.query_params.copy()
+                q["page"] = str(target_page)
+                q["page_size"] = str(page_size)
+                return f"{request.build_absolute_uri(request.path)}?{q.urlencode()}"
+
             return Response({
                 "count": paginator.count,
+                "next": _page_url(page_obj.next_page_number()) if page_obj.has_next() else None,
+                "previous": _page_url(page_obj.previous_page_number()) if page_obj.has_previous() else None,
                 "num_pages": paginator.num_pages,
                 "current_page": page_obj.number,
+                "page_size": page_size,
                 "has_next": page_obj.has_next(),
                 "has_previous": page_obj.has_previous(),
                 "results": serializer.data,

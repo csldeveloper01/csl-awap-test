@@ -14,7 +14,7 @@ import {
 import { formatApiError } from '../../utils/errorFormatter';
 import { OdometerCard } from '../../components/admin/OdometerCard';
 import { useAdminTheme } from '../../utils/adminTheme';
-import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, InformationPanel } from '../../components/ui';
+import { AsyncButton, PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, InformationPanel, useToast } from '../../components/ui';
 import { PlusIcon, AssessmentsIcon } from '../../components/common/Icons';
 import { generateCodeFromTitle } from '../../utils/codeGenerator';
 import {
@@ -352,7 +352,16 @@ export function AdminAssessmentsView({
       setDownloadingPdf(false);
     }
   };
-  const [actionMessage, setActionMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const { showToast } = useToast();
+  const [pendingLifecycleId, setPendingLifecycleId] = useState<string | null>(null);
+  const setActionMessage = (msg: { text: string; type: 'success' | 'error' } | null) => {
+    if (!msg) return;
+    showToast({
+      type: msg.type,
+      title: msg.type === 'success' ? 'Assessment Updated' : 'Action Failed',
+      message: formatApiError(msg.text),
+    });
+  };
 
   useEffect(() => {
     if (searchParams.get('create') === 'true' || initialCreateMode) {
@@ -480,7 +489,8 @@ export function AdminAssessmentsView({
   };
 
   const handlePrepare = async (assessment: AdminAssessment) => {
-    setActionMessage(null);
+    if (pendingLifecycleId === assessment.id) return;
+    setPendingLifecycleId(assessment.id);
     try {
       const res = await prepareAdminAssessment(assessment.id);
       setActionMessage({ text: res.message, type: 'success' });
@@ -492,11 +502,14 @@ export function AdminAssessmentsView({
       }
     } catch (err: any) {
       setActionMessage({ text: formatApiError(err, 'Failed to prepare assessment.'), type: 'error' });
+    } finally {
+      setPendingLifecycleId(null);
     }
   };
 
   const handleOpen = async (assessment: AdminAssessment) => {
-    setActionMessage(null);
+    if (pendingLifecycleId === assessment.id) return;
+    setPendingLifecycleId(assessment.id);
     try {
       const res = await openAdminAssessment(assessment.id);
       setActionMessage({ text: res.message, type: 'success' });
@@ -513,6 +526,8 @@ export function AdminAssessmentsView({
       }
     } catch (err: any) {
       setActionMessage({ text: formatApiError(err, 'Failed to open assessment.'), type: 'error' });
+    } finally {
+      setPendingLifecycleId(null);
     }
   };
 
@@ -608,14 +623,17 @@ export function AdminAssessmentsView({
   };
 
   const handleArchive = async (assessment: AdminAssessment) => {
+    if (pendingLifecycleId === assessment.id) return;
     if (!window.confirm(`Archive assessment "${assessment.title}"?`)) return;
-    setActionMessage(null);
+    setPendingLifecycleId(assessment.id);
     try {
       const res = await archiveAdminAssessment(assessment.id);
       setActionMessage({ text: res.message, type: 'success' });
       patchAssessmentInCaches({ id: assessment.id, status: res.status || 'ARCHIVED', is_open: false } as AdminAssessment);
     } catch (err: any) {
       setActionMessage({ text: formatApiError(err, 'Failed to archive assessment.'), type: 'error' });
+    } finally {
+      setPendingLifecycleId(null);
     }
   };
 
@@ -3456,22 +3474,6 @@ export function AdminAssessmentsView({
         }
       />
 
-      {actionMessage && (
-        <InformationPanel
-          tone={actionMessage.type === 'success' ? 'success' : 'danger'}
-          title={formatApiError(actionMessage.text)}
-          actions={
-            <button
-              type="button"
-              onClick={() => setActionMessage(null)}
-              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', fontWeight: 700 }}
-            >
-              ✕
-            </button>
-          }
-        />
-      )}
-
       {/* ─── 4 METRIC CARDS ───────────────────────────────────────────── */}
       <section
         aria-label="Assessment metrics"
@@ -3895,62 +3897,51 @@ export function AdminAssessmentsView({
                       onClick={() => handleOpenDetail(a)}
                       className="csl-btn-primary"
                       style={{ padding: '4px 10px', fontSize: '12px' }}
-                      title="Open assessment details"
+                      title="View assessment details"
+                      aria-label="View assessment details"
                     >
-                      Open
+                      View
                     </button>
 
                     {lifecycleAction?.type === 'PREPARE' && (
-                      <button
-                        type="button"
+                      <AsyncButton
+                        size="xs"
+                        variant="secondary"
                         data-testid={`assessment-lifecycle-${a.id}`}
+                        isLoading={pendingLifecycleId === a.id}
+                        loadingText="Verifying..."
                         onClick={() => handlePrepare(a)}
                         title={lifecycleAction.title}
-                        className="csl-btn-secondary"
-                        style={{ padding: '4px 9px', fontSize: '11.5px', color: tokens.cslBlue }}
+                        style={{ color: tokens.cslBlue }}
                       >
                         {lifecycleAction.label}
-                      </button>
+                      </AsyncButton>
                     )}
                     {lifecycleAction?.type === 'ACTIVATE' && (
-                      <button
-                        type="button"
+                      <AsyncButton
+                        size="xs"
+                        variant="success"
                         data-testid={`assessment-lifecycle-${a.id}`}
+                        isLoading={pendingLifecycleId === a.id}
+                        loadingText="Opening..."
                         onClick={() => handleOpen(a)}
                         title={lifecycleAction.title}
-                        style={{
-                          padding: '4px 9px',
-                          fontSize: '11.5px',
-                          fontWeight: 600,
-                          borderRadius: '7px',
-                          border: `1px solid ${tokens.successBorder}`,
-                          backgroundColor: tokens.successBg,
-                          color: tokens.successText,
-                          cursor: 'pointer',
-                        }}
                       >
                         {lifecycleAction.label}
-                      </button>
+                      </AsyncButton>
                     )}
                     {lifecycleAction?.type === 'DEACTIVATE' && (
-                      <button
-                        type="button"
+                      <AsyncButton
+                        size="xs"
+                        variant="danger"
                         data-testid={`assessment-lifecycle-${a.id}`}
+                        isLoading={closing && selectedAssessment?.id === a.id}
+                        loadingText="Closing..."
                         onClick={() => handleOpenCloseModal(a)}
                         title={lifecycleAction.title}
-                        style={{
-                          padding: '4px 9px',
-                          fontSize: '11.5px',
-                          fontWeight: 600,
-                          borderRadius: '7px',
-                          border: `1px solid ${tokens.dangerBorder}`,
-                          backgroundColor: tokens.dangerBg,
-                          color: tokens.dangerText,
-                          cursor: 'pointer',
-                        }}
                       >
                         {lifecycleAction.label}
-                      </button>
+                      </AsyncButton>
                     )}
 
                     <button
@@ -4183,67 +4174,56 @@ export function AdminAssessmentsView({
                   <td style={{ padding: '14px 16px', textAlign: 'right' }}>
                     <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
                       {a.status === 'DRAFT' && (
-                        <button
-                          type="button"
+                        <AsyncButton
+                          size="xs"
+                          variant="secondary"
+                          isLoading={pendingLifecycleId === a.id}
+                          loadingText="Verifying..."
                           onClick={() => handlePrepare(a)}
                           title="Verify question bank sufficiency and mark READY"
-                          className="csl-btn-secondary"
-                          style={{ padding: '5px 10px', fontSize: '12px', color: tokens.cslBlue }}
+                          style={{ color: tokens.cslBlue }}
                         >
                           Verify &amp; Ready
-                        </button>
+                        </AsyncButton>
                       )}
 
                       {(a.status === 'READY' || a.status === 'SCHEDULED' || a.status === 'CLOSED') && (
-                        <button
-                          type="button"
+                        <AsyncButton
+                          size="xs"
+                          variant="success"
+                          isLoading={pendingLifecycleId === a.id}
+                          loadingText="Opening..."
                           onClick={() => handleOpen(a)}
                           title="Open assessment for candidate attempts"
-                          style={{
-                            backgroundColor: tokens.successBg,
-                            color: tokens.successText,
-                            border: `1px solid ${tokens.successBorder}`,
-                            padding: '5px 10px',
-                            borderRadius: '6px',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
                         >
                           Open Now
-                        </button>
+                        </AsyncButton>
                       )}
 
                       {a.status === 'OPEN' && (
-                        <button
-                          type="button"
+                        <AsyncButton
+                          size="xs"
+                          variant="danger"
+                          isLoading={closing && selectedAssessment?.id === a.id}
+                          loadingText="Closing..."
                           onClick={() => handleOpenCloseModal(a)}
                           title="Close assessment and stop new attempts"
-                          style={{
-                            backgroundColor: tokens.dangerBg,
-                            color: tokens.dangerText,
-                            border: `1px solid ${tokens.dangerBorder}`,
-                            padding: '5px 10px',
-                            borderRadius: '6px',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
                         >
                           Close
-                        </button>
+                        </AsyncButton>
                       )}
 
                       {a.status === 'CLOSED' && (
-                        <button
-                          type="button"
+                        <AsyncButton
+                          size="xs"
+                          variant="secondary"
+                          isLoading={pendingLifecycleId === a.id}
+                          loadingText="Archiving..."
                           onClick={() => handleArchive(a)}
                           title="Archive assessment"
-                          className="csl-btn-secondary"
-                          style={{ padding: '5px 10px', fontSize: '12px' }}
                         >
                           Archive
-                        </button>
+                        </AsyncButton>
                       )}
 
                       <button

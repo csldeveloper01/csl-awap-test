@@ -120,19 +120,14 @@ class StudentCollegesListView(APIView):
                 resp["Cache-Control"] = "public, max-age=60"
                 return resp
 
-        qs = College.objects.all() if include_inactive else College.objects.exclude(is_active=False)
-        # Fallback: If no colleges found with is_active!=False but colleges exist in the database,
-        # return all colleges so students are never blocked.
-        if not qs.exists() and College.objects.exists():
-            qs = College.objects.all()
+        qs = College.objects.all() if include_inactive else College.objects.exclude(is_active=False).filter(departments__is_active=True).distinct()
 
         if drive_code:
             from django.db.models import Q
             drive = Drive.objects.filter(Q(drive_code=drive_code) | Q(code__iexact=drive_code)).first()
             if drive and drive.eligible_colleges.exists():
-                drive_colleges = drive.eligible_colleges.all()
-                if drive_colleges.exists():
-                    qs = drive_colleges
+                drive_colleges = drive.eligible_colleges.exclude(is_active=False).filter(departments__is_active=True).distinct()
+                qs = drive_colleges
 
         if search:
             from django.db.models import Q
@@ -790,6 +785,18 @@ class CandidateRegisterView(APIView):
         if not college_obj:
             return Response(
                 {"college": ["Please select a college or institution from the list."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not college_obj.is_active:
+            return Response(
+                {"college_id": ["Selected institution is currently inactive."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not college_obj.departments.filter(is_active=True).exists():
+            return Response(
+                {"college_id": ["Selected institution is not ready for registration yet (no active departments configured)."]},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

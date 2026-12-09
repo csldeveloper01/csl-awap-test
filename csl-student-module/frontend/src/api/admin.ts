@@ -117,6 +117,8 @@ export interface AdminCollege {
   candidates_count?: number;
   assigned_assessments_count?: number;
   active_attempts_count?: number;
+  active_departments_count?: number;
+  is_ready?: boolean;
 }
 
 export interface AdminCollegeSection {
@@ -288,7 +290,20 @@ export interface AdminCandidate {
   created_at: string;
   attempts_count: number;
   latest_state?: string;
-  latest_score?: number;
+  latest_score?: number | null;
+  latest_max_marks?: number | null;
+}
+
+export interface PaginatedResponse<T> {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  num_pages: number;
+  current_page: number;
+  page_size?: number;
+  has_next: boolean;
+  has_previous: boolean;
+  results: T[];
 }
 
 export interface AdminQuestion {
@@ -909,6 +924,17 @@ export async function fetchAdminAssessmentPdfBlob(id: string): Promise<Blob> {
 // ─── CANDIDATES MODULE ──────────────────────────────────────────────────────
 export async function getAdminCandidates(params?: { search?: string; college_id?: string | number; is_active?: string }): Promise<AdminCandidate[]> {
   const res = await adminApi.get<AdminCandidate[]>('/candidates/', { params });
+  return res.data;
+}
+
+export async function getAdminCandidatesPaginated(params: {
+  search?: string;
+  college_id?: string | number;
+  is_active?: string;
+  page: number;
+  page_size: number;
+}): Promise<PaginatedResponse<AdminCandidate>> {
+  const res = await adminApi.get<PaginatedResponse<AdminCandidate>>('/candidates/', { params });
   return res.data;
 }
 

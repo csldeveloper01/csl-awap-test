@@ -11,7 +11,7 @@ import {
 import { formatApiError } from '../../utils/errorFormatter';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
-import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState } from '../../components/ui';
+import { AsyncButton, PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, useToast } from '../../components/ui';
 import {
   getAdminColleges,
   createAdminCollege,
@@ -38,6 +38,8 @@ import {
 
 export function AdminCollegesView() {
   const { tokens } = useAdminTheme();
+  const { showToast } = useToast();
+  const [togglingCollegeId, setTogglingCollegeId] = useState<number | null>(null);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [statusFilter, setStatusFilter] = useState<'all' | 'true' | 'false'>('all');
@@ -258,7 +260,7 @@ export function AdminCollegesView() {
     setMergeError('');
     try {
       const res = await mergeAdminCollege(mergeSourceCollege.id, Number(mergeTargetId));
-      alert(res.message);
+      showToast({ type: 'success', title: 'Colleges Merged', message: res.message });
       setShowMergeModal(false);
       setMergeSourceCollege(null);
       fetchColleges();
@@ -273,9 +275,14 @@ export function AdminCollegesView() {
     try {
       const res = await toggleAdminCollegeStatus(college.id);
       patchCollegeInCaches({ id: college.id, is_active: res.is_active } as AdminCollege);
+      showToast({
+        type: 'success',
+        title: res.is_active ? 'Institution Activated' : 'Institution Deactivated',
+        message: `${college.name} is now ${res.is_active ? 'active' : 'inactive'}.`,
+      });
     } catch (err: any) {
       const msg = formatApiError(err, 'Failed to toggle status.');
-      alert(`Error toggling status: ${msg}`);
+      showToast({ type: 'error', title: 'Status Update Failed', message: msg });
       console.error('Failed to toggle status:', err);
     }
   };
@@ -294,9 +301,10 @@ export function AdminCollegesView() {
         setShowDetailModal(false);
         setSelectedCollege(null);
       }
+      showToast({ type: 'success', title: 'Institution Deleted', message: `'${college.name}' was deleted.` });
     } catch (err: any) {
       const msg = formatApiError(err, 'Failed to delete college.');
-      alert(`Delete Error: ${msg}`);
+      showToast({ type: 'error', title: 'Delete Failed', message: msg });
     }
   };
 
@@ -324,7 +332,7 @@ export function AdminCollegesView() {
     try {
       setBulkDeleting(true);
       const res = await bulkDeleteAdminColleges(selectedCollegeIds);
-      alert(res.message);
+      showToast({ type: 'success', title: 'Colleges Merged', message: res.message });
       setSelectedCollegeIds([]);
       void queryClient.invalidateQueries({ queryKey: adminKeys.collegesRoot });
     } catch (err: any) {
@@ -793,7 +801,30 @@ export function AdminCollegesView() {
                         </div>
                         <div style={{ fontSize: '11.5px', color: tokens.textMuted, marginTop: '3px', fontFamily: tokens.monoFamily }}>
                           {col.code} {col.is_verified ? '• Verified' : ''}
+                          {typeof col.active_departments_count === 'number'
+                            ? ` • ${col.active_departments_count} active dept${col.active_departments_count === 1 ? '' : 's'}`
+                            : ''}
                         </div>
+                        {(col.is_ready === false || col.active_departments_count === 0) && (
+                          <div
+                            data-testid={`college-setup-required-${col.id}`}
+                            style={{
+                              marginTop: '6px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              backgroundColor: tokens.warningBg,
+                              border: `1px solid ${tokens.warningBorder}`,
+                              color: tokens.warningText,
+                              fontSize: '11px',
+                              fontWeight: 600,
+                            }}
+                          >
+                            Setup required — Create at least one active department to enable this college.
+                          </div>
+                        )}
                       </div>
 
                       {/* Location */}
@@ -817,17 +848,25 @@ export function AdminCollegesView() {
                       </div>
 
                       {/* Status */}
-                      <div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
                         <StatusBadge
                           status={col.is_active ? 'ACTIVE' : 'INACTIVE'}
                           label={col.is_active ? 'Active' : 'Inactive'}
                           size="sm"
                         />
+                        {(col.is_ready === false || col.active_departments_count === 0) && (
+                          <StatusBadge
+                            status="WARNING"
+                            label="Setup Required"
+                            size="sm"
+                          />
+                        )}
                       </div>
 
                       {/* Manage Button */}
                       <div style={{ textAlign: 'center' }}>
                         <button
+                          type="button"
                           onClick={() => handleOpenDetail(col)}
                           className="csl-btn-primary"
                           title="Manage departments, sections, and college details"
@@ -836,7 +875,7 @@ export function AdminCollegesView() {
                             fontSize: '12px',
                           }}
                         >
-                          Manage
+                          {(col.is_ready === false || col.active_departments_count === 0) ? 'Setup Depts' : 'Manage'}
                         </button>
                       </div>
 
@@ -912,41 +951,51 @@ export function AdminCollegesView() {
                           Merge
                         </button>
                         <button
+                          type="button"
                           onClick={() => handleOpenImport(col)}
+                          disabled={col.is_ready === false || col.active_departments_count === 0}
                           className="csl-btn-secondary"
-                          style={{ padding: '5px 12px', fontSize: '12px' }}
+                          style={{
+                            padding: '5px 12px',
+                            fontSize: '12px',
+                            opacity: (col.is_ready === false || col.active_departments_count === 0) ? 0.5 : 1,
+                            cursor: (col.is_ready === false || col.active_departments_count === 0) ? 'not-allowed' : 'pointer',
+                          }}
+                          title={
+                            (col.is_ready === false || col.active_departments_count === 0)
+                              ? 'Setup required — Create at least one active department before importing students.'
+                              : 'Import student records via CSV'
+                          }
                         >
                           Import Students
                         </button>
-                        <button
+                        <AsyncButton
+                          size="xs"
+                          variant="secondary"
+                          isLoading={exportingCollegeId === col.id}
+                          loadingText="Exporting..."
                           onClick={() => handleExportCollegeData(col)}
-                          disabled={exportingCollegeId === col.id}
-                          className="csl-btn-secondary"
-                          style={{
-                            padding: '5px 12px',
-                            fontSize: '12px',
-                            color: tokens.cslBlue,
-                            cursor: exportingCollegeId === col.id ? 'wait' : 'pointer',
-                          }}
+                          style={{ color: tokens.cslBlue }}
                           title="Download formatted Excel export for this college"
                         >
-                          {exportingCollegeId === col.id ? 'Exporting...' : 'Export Data'}
-                        </button>
-                        <button
-                          onClick={() => handleToggleStatus(col)}
-                          style={{
-                            backgroundColor: col.is_active ? tokens.dangerBg : tokens.successBg,
-                            color: col.is_active ? tokens.dangerText : tokens.successText,
-                            border: `1px solid ${col.is_active ? tokens.dangerBorder : tokens.successBorder}`,
-                            borderRadius: '6px',
-                            padding: '5px 12px',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
+                          Export Data
+                        </AsyncButton>
+                        <AsyncButton
+                          size="xs"
+                          variant={col.is_active ? 'danger' : 'success'}
+                          isLoading={togglingCollegeId === col.id}
+                          loadingText={col.is_active ? 'Deactivating...' : 'Activating...'}
+                          onClick={async () => {
+                            setTogglingCollegeId(col.id);
+                            try {
+                              await handleToggleStatus(col);
+                            } finally {
+                              setTogglingCollegeId(null);
+                            }
                           }}
                         >
                           {col.is_active ? 'Deactivate' : 'Activate'}
-                        </button>
+                        </AsyncButton>
                         <button
                           onClick={() => handleDeleteCollege(col)}
                           style={{

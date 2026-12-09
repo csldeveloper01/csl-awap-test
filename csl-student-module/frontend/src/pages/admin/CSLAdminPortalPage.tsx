@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, memo } from 'react';
+import { Suspense, lazy, useState, useEffect, useMemo, useCallback, memo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api';
@@ -17,19 +17,21 @@ import { adminKeys, setAuthUserInCache } from '../../api/adminQueries';
 import { queryClient } from '../../main';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AdminOverviewView } from './AdminOverviewView';
-import { AdminCollegesView } from './AdminCollegesView';
-import { AdminCandidatesView } from './AdminCandidatesView';
-import { AdminAssessmentsView } from './AdminAssessmentsView';
-import { AdminQuestionsView } from './AdminQuestionsView';
-import { AdminConfigView } from './AdminConfigView';
-import { AdminLiveAttemptsView } from './AdminLiveAttemptsView';
-import { AdminAttemptReviewView } from './AdminAttemptReviewView';
-import { AdminResultsView } from './AdminResultsView';
-import { AdminIntegrityEventsView } from './AdminIntegrityEventsView';
-import { AdminSentinelView } from './AdminSentinelView';
-import { AdminUsersView } from './AdminUsersView';
-import { AdminDrivesView } from './AdminDrivesView';
-import { AdminDeveloperToolsView } from './AdminDeveloperToolsView';
+import { MetricGridSkeleton, FoldedCardSkeleton } from '../../components/admin/SkeletonLoaders';
+
+const AdminCollegesView = lazy(() => import('./AdminCollegesView').then((m) => ({ default: m.AdminCollegesView })));
+const AdminCandidatesView = lazy(() => import('./AdminCandidatesView').then((m) => ({ default: m.AdminCandidatesView })));
+const AdminAssessmentsView = lazy(() => import('./AdminAssessmentsView').then((m) => ({ default: m.AdminAssessmentsView })));
+const AdminQuestionsView = lazy(() => import('./AdminQuestionsView').then((m) => ({ default: m.AdminQuestionsView })));
+const AdminConfigView = lazy(() => import('./AdminConfigView').then((m) => ({ default: m.AdminConfigView })));
+const AdminLiveAttemptsView = lazy(() => import('./AdminLiveAttemptsView').then((m) => ({ default: m.AdminLiveAttemptsView })));
+const AdminAttemptReviewView = lazy(() => import('./AdminAttemptReviewView').then((m) => ({ default: m.AdminAttemptReviewView })));
+const AdminResultsView = lazy(() => import('./AdminResultsView').then((m) => ({ default: m.AdminResultsView })));
+const AdminIntegrityEventsView = lazy(() => import('./AdminIntegrityEventsView').then((m) => ({ default: m.AdminIntegrityEventsView })));
+const AdminSentinelView = lazy(() => import('./AdminSentinelView').then((m) => ({ default: m.AdminSentinelView })));
+const AdminUsersView = lazy(() => import('./AdminUsersView').then((m) => ({ default: m.AdminUsersView })));
+const AdminDrivesView = lazy(() => import('./AdminDrivesView').then((m) => ({ default: m.AdminDrivesView })));
+const AdminDeveloperToolsView = lazy(() => import('./AdminDeveloperToolsView').then((m) => ({ default: m.AdminDeveloperToolsView })));
 
 const MemoOverviewView = memo(AdminOverviewView);
 const MemoCollegesView = memo(AdminCollegesView);
@@ -46,7 +48,7 @@ const MemoUsersView = memo(AdminUsersView);
 const MemoDrivesView = memo(AdminDrivesView);
 const MemoDeveloperToolsView = memo(AdminDeveloperToolsView);
 import { AccessibleModal } from '../../components/admin/AccessibleModal';
-import { StatusBadge } from '../../components/ui';
+import { AsyncButton, StatusBadge, useToast } from '../../components/ui';
 import { useAdminTheme } from '../../utils/adminTheme';
 import {
   OverviewIcon,
@@ -90,6 +92,7 @@ interface NavGroup {
 
 export function CSLAdminPortalPage() {
   const { isDark, toggleTheme, tokens } = useAdminTheme();
+  const { showToast } = useToast();
   const [hasTabAuthFlag, setHasTabAuthFlag] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem(CSL_ADMIN_TAB_AUTH_KEY) === 'true';
@@ -255,7 +258,6 @@ export function CSLAdminPortalPage() {
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
-  const [undoToast, setUndoToast] = useState<string | null>(null);
   const [pendingUndoAct, setPendingUndoAct] = useState<{ id: number; action_display?: string } | null>(null);
   const [undoing, setUndoing] = useState(false);
 
@@ -272,14 +274,21 @@ export function CSLAdminPortalPage() {
     setUndoing(true);
     try {
       const res = await undoAdminAuditAction(pendingUndoAct.id);
-      setUndoToast(res.message);
+      showToast({
+        type: 'success',
+        title: 'Action Reverted',
+        message: res.message,
+      });
       setPendingUndoAct(null);
-      setTimeout(() => setUndoToast(null), 4000);
       loadStatsData();
       void queryClient.invalidateQueries({ queryKey: adminKeys.drivesRoot });
       void queryClient.invalidateQueries({ queryKey: adminKeys.assessmentsRoot });
     } catch (err: any) {
-      alert(err.response?.data?.error || err.response?.data?.detail || 'Failed to revert action.');
+      showToast({
+        type: 'error',
+        title: 'Rollback Failed',
+        message: err.response?.data?.error || err.response?.data?.detail || 'Failed to revert action.',
+      });
     } finally {
       setUndoing(false);
     }
@@ -1039,71 +1048,83 @@ export function CSLAdminPortalPage() {
               backgroundColor: tokens.pageBg,
             }}
           >
-            {activeTab === 'overview' && <MemoOverviewView onNavigateTab={setActiveTab} />}
-            {activeTab === 'colleges' && <MemoCollegesView />}
-            {activeTab === 'candidates' && <MemoCandidatesView onReviewAttempt={handleOpenReview} />}
-
-            {(activeTab === 'assessments' || activeTab === 'assessment') && (
-              <MemoAssessmentsView
-                initialAssessmentId={assessmentIdFromQuery || undefined}
-                onNavigateToQuestions={handleNavigateToQuestions}
-                onClearAssessmentId={handleClearAssessmentId}
-              />
-            )}
-
-            {activeTab === 'drives' && (
-              <MemoDrivesView
-                assessments={portalAssessments}
-                colleges={portalColleges}
-                onRefreshAssessments={refreshAssessmentsOnly}
-                onNavigateToCreateAssessment={handleNavigateToCreateAssessment}
-              />
-            )}
-
-            {activeTab === 'questions' && (
-              <MemoQuestionsView initialAssessmentId={assessmentIdFromQuery || undefined} />
-            )}
-
-            {activeTab === 'config' && <MemoConfigView />}
-            {activeTab === 'users' && <MemoUsersView />}
-            {activeTab === 'devtools' && (
-              <MemoDeveloperToolsView
-                isAuthorizedAdmin={Boolean(isAuthorizedAdmin)}
-              />
-            )}
-            {activeTab === 'live' && <MemoLiveAttemptsView onReviewAttempt={handleOpenReview} />}
-
-            {activeTab === 'review' &&
-              (reviewAttemptId ? (
-                <MemoAttemptReviewView attemptId={reviewAttemptId} onBack={handleBackFromReview} />
-              ) : (
-                <div
-                  style={{
-                    backgroundColor: tokens.surfaceCard,
-                    border: `1px solid ${tokens.border}`,
-                    borderRadius: '10px',
-                    padding: '48px 24px',
-                    textAlign: 'center',
-                  }}
-                >
-                  <h3 style={{ margin: '0 0 12px', fontSize: '16px', fontWeight: 600 }}>No Attempt Selected</h3>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('live')}
-                    className="csl-btn-primary"
-                  >
-                    Go to Live Sessions
-                  </button>
+            <Suspense
+              fallback={
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                  <MetricGridSkeleton count={4} />
+                  <FoldedCardSkeleton />
+                  <FoldedCardSkeleton />
                 </div>
-              ))}
+              }
+            >
+              <div key={activeTab} className="csl-animate-enter">
+                {activeTab === 'overview' && <MemoOverviewView onNavigateTab={setActiveTab} />}
+                {activeTab === 'colleges' && <MemoCollegesView />}
+                {activeTab === 'candidates' && <MemoCandidatesView onReviewAttempt={handleOpenReview} />}
 
-            {activeTab === 'results' && <MemoResultsView onReviewAttempt={handleOpenReview} />}
+                {(activeTab === 'assessments' || activeTab === 'assessment') && (
+                  <MemoAssessmentsView
+                    initialAssessmentId={assessmentIdFromQuery || undefined}
+                    onNavigateToQuestions={handleNavigateToQuestions}
+                    onClearAssessmentId={handleClearAssessmentId}
+                  />
+                )}
 
-            {activeTab === 'sentinel' && (
-              <MemoSentinelView assessments={portalAssessments} onReviewAttempt={handleOpenReview} />
-            )}
+                {activeTab === 'drives' && (
+                  <MemoDrivesView
+                    assessments={portalAssessments}
+                    colleges={portalColleges}
+                    onRefreshAssessments={refreshAssessmentsOnly}
+                    onNavigateToCreateAssessment={handleNavigateToCreateAssessment}
+                  />
+                )}
 
-            {activeTab === 'integrity' && <MemoIntegrityEventsView onReviewAttempt={handleOpenReview} />}
+                {activeTab === 'questions' && (
+                  <MemoQuestionsView initialAssessmentId={assessmentIdFromQuery || undefined} />
+                )}
+
+                {activeTab === 'config' && <MemoConfigView />}
+                {activeTab === 'users' && <MemoUsersView />}
+                {activeTab === 'devtools' && (
+                  <MemoDeveloperToolsView
+                    isAuthorizedAdmin={Boolean(isAuthorizedAdmin)}
+                  />
+                )}
+                {activeTab === 'live' && <MemoLiveAttemptsView onReviewAttempt={handleOpenReview} />}
+
+                {activeTab === 'review' &&
+                  (reviewAttemptId ? (
+                    <MemoAttemptReviewView attemptId={reviewAttemptId} onBack={handleBackFromReview} />
+                  ) : (
+                    <div
+                      style={{
+                        backgroundColor: tokens.surfaceCard,
+                        border: `1px solid ${tokens.border}`,
+                        borderRadius: '10px',
+                        padding: '48px 24px',
+                        textAlign: 'center',
+                      }}
+                    >
+                      <h3 style={{ margin: '0 0 12px', fontSize: '16px', fontWeight: 600 }}>No Attempt Selected</h3>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('live')}
+                        className="csl-btn-primary"
+                      >
+                        Go to Live Sessions
+                      </button>
+                    </div>
+                  ))}
+
+                {activeTab === 'results' && <MemoResultsView onReviewAttempt={handleOpenReview} />}
+
+                {activeTab === 'sentinel' && (
+                  <MemoSentinelView assessments={portalAssessments} onReviewAttempt={handleOpenReview} />
+                )}
+
+                {activeTab === 'integrity' && <MemoIntegrityEventsView onReviewAttempt={handleOpenReview} />}
+              </div>
+            </Suspense>
           </main>
 
           {/* Resize Handle */}
@@ -1471,28 +1492,6 @@ export function CSLAdminPortalPage() {
         </div>
       </AccessibleModal>
 
-      {/* Undo Toast */}
-      {undoToast && (
-        <div
-          style={{
-            position: 'fixed',
-            bottom: '24px',
-            right: '24px',
-            backgroundColor: tokens.cslCharcoal,
-            color: tokens.sidebarText,
-            border: `1px solid ${tokens.sidebarBorder}`,
-            padding: '12px 18px',
-            borderRadius: '10px',
-            boxShadow: tokens.modalShadow,
-            zIndex: 10000,
-            fontSize: '13px',
-            fontWeight: 500,
-          }}
-        >
-          {undoToast}
-        </div>
-      )}
-
       {/* Quick Action Modals */}
       <ReassessStudentAccessModal
         isOpen={showReassessModal}
@@ -1541,23 +1540,20 @@ export function CSLAdminPortalPage() {
             >
               Cancel
             </button>
-            <button
-              type="button"
-              disabled={undoing}
+            <AsyncButton
+              variant="danger"
+              size="md"
+              isLoading={undoing}
+              loadingText="Reverting..."
               onClick={handleConfirmUndo}
               style={{
-                padding: '8px 16px',
-                borderRadius: '8px',
                 backgroundColor: tokens.danger,
                 color: '#FFFFFF',
                 border: 'none',
-                fontSize: '13px',
-                fontWeight: 600,
-                cursor: undoing ? 'not-allowed' : 'pointer',
               }}
             >
-              {undoing ? 'Reverting...' : 'Confirm Rollback'}
-            </button>
+              Confirm Rollback
+            </AsyncButton>
           </div>
         </div>
       </AccessibleModal>
