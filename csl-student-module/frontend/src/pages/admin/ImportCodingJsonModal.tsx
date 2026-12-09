@@ -8,6 +8,7 @@ import {
   type SectionMappingRule,
 } from '../../api/admin';
 import { formatApiError } from '../../utils/errorFormatter';
+import { ModalPortal } from '../../components/admin/ModalPortal';
 import { useAdminTheme } from '../../utils/adminTheme';
 
 interface ImportCodingJsonModalProps {
@@ -192,25 +193,11 @@ export const ImportCodingJsonModal: React.FC<ImportCodingJsonModalProps> = ({
     !isProcessing;
 
   return (
-    <div
-      data-testid="import-coding-json-modal"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.65)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 9999,
-        padding: '20px',
-        fontFamily: tokens.fontFamily,
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isProcessing) onClose();
-      }}
-    >
+    <ModalPortal isOpen={true} onClose={() => { if (!isProcessing) onClose(); }} closeOnBackdropClick={!isProcessing} padding="20px" backdropColor="rgba(15, 23, 42, 0.65)">
       <div
+        data-testid="import-coding-json-modal"
+        role="dialog"
+        aria-modal="true"
         style={{
           backgroundColor: tokens.surfaceCard,
           color: tokens.textPrimary,
@@ -1000,6 +987,6 @@ export const ImportCodingJsonModal: React.FC<ImportCodingJsonModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </ModalPortal>
   );
 };

@@ -8,6 +8,8 @@ import {
 } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
+import { ModalPortal } from '../../components/admin/ModalPortal';
+import { TableRowSkeleton } from '../../components/admin/SkeletonLoaders';
 import { AsyncButton, PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, useToast } from '../../components/ui';
 import {
   getAdminCandidatesPaginated,
@@ -558,8 +560,8 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={9} style={{ padding: '48px', textAlign: 'center', color: tokens.textMuted }}>
-                  Loading candidates from database...
+                <td colSpan={9} style={{ padding: '12px 16px' }}>
+                  <TableRowSkeleton rows={6} columns={9} />
                 </td>
               </tr>
             ) : candidates.length === 0 ? (
@@ -809,22 +811,10 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
       </div>
 
       {/* Candidate Detail Modal */}
-      {selectedCandidate && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            zIndex: 100,
-            padding: '20px',
-            boxSizing: 'border-box',
-          }}
-        >
+      <ModalPortal isOpen={Boolean(selectedCandidate)} onClose={() => setSelectedCandidate(null)} padding="20px">
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               maxWidth: '680px',
               width: '100%',
@@ -1008,25 +998,13 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
               </button>
             </div>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── GRANT RECOVERY MODAL ─────────────────────────────────── */}
-      {showGrantRecoveryModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            zIndex: 120,
-            padding: '20px',
-          }}
-        >
+      <ModalPortal isOpen={showGrantRecoveryModal} onClose={() => setShowGrantRecoveryModal(false)} padding="20px">
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               maxWidth: '480px',
               width: '100%',
@@ -1094,25 +1072,13 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── REASSIGN CANDIDATE ATTEMPT MODAL ──────────────────────── */}
-      {showReassignModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            zIndex: 120,
-            padding: '20px',
-          }}
-        >
+      <ModalPortal isOpen={showReassignModal} onClose={() => setShowReassignModal(false)} padding="20px">
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               maxWidth: '480px',
               width: '100%',
@@ -1193,8 +1159,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
     </PageContainer>
   );
 }

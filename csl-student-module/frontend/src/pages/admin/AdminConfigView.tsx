@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { formatApiError } from '../../utils/errorFormatter';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { PageContainer, SectionHeader, StatusBadge } from '../../components/ui';
+import { ModalPortal } from '../../components/admin/ModalPortal';
 import { queryClient } from '../../main';
 import {
   adminKeys,
@@ -1563,20 +1564,10 @@ export function AdminConfigView() {
       {/* ─────────────────────────────────────────────────────────────────────────────
           CREATE / EDIT SECTION MODAL
           ───────────────────────────────────────────────────────────────────────────── */}
-      {sectionModalOpen && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.55)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-            padding: '16px',
-          }}
-        >
+      <ModalPortal isOpen={sectionModalOpen} onClose={() => setSectionModalOpen(false)}>
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: tokens.surfaceCard,
               border: `1px solid ${tokens.border}`,
@@ -1738,8 +1729,7 @@ export function AdminConfigView() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
     </PageContainer>
   );
 }

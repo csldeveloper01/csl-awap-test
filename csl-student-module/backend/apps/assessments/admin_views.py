@@ -1399,6 +1399,35 @@ class AdminAssessmentReleaseResultsView(APIView):
         })
 
 
+def _paginate_queryset(request, queryset, default_page_size=25):
+    """Shared DRF-compatible page/page_size paginator helper for admin list endpoints."""
+    from django.core.paginator import Paginator
+    try:
+        page_size = max(1, min(100, int(request.query_params.get("page_size", default_page_size))))
+    except (ValueError, TypeError):
+        page_size = default_page_size
+    paginator = Paginator(queryset, page_size)
+    page_obj = paginator.get_page(request.query_params.get("page", 1))
+
+    def _page_url(target_page):
+        q = request.query_params.copy()
+        q["page"] = str(target_page)
+        q["page_size"] = str(page_size)
+        return f"{request.build_absolute_uri(request.path)}?{q.urlencode()}"
+
+    meta = {
+        "count": paginator.count,
+        "next": _page_url(page_obj.next_page_number()) if page_obj.has_next() else None,
+        "previous": _page_url(page_obj.previous_page_number()) if page_obj.has_previous() else None,
+        "num_pages": paginator.num_pages,
+        "current_page": page_obj.number,
+        "page_size": page_size,
+        "has_next": page_obj.has_next(),
+        "has_previous": page_obj.has_previous(),
+    }
+    return page_obj, meta
+
+
 # ==============================================================================
 # CANDIDATES MODULE
 # ==============================================================================
@@ -2932,22 +2961,9 @@ class AdminLiveAttemptsView(APIView):
 
         page = request.query_params.get("page")
         if page:
-            from django.core.paginator import Paginator
-            try:
-                page_size = max(1, min(100, int(request.query_params.get("page_size", 20))))
-            except (ValueError, TypeError):
-                page_size = 20
-            paginator = Paginator(queryset, page_size)
-            page_obj = paginator.get_page(page)
+            page_obj, meta = _paginate_queryset(request, queryset, default_page_size=25)
             serializer = AdminLiveAttemptSerializer(page_obj.object_list, many=True)
-            return Response({
-                "count": paginator.count,
-                "num_pages": paginator.num_pages,
-                "current_page": page_obj.number,
-                "has_next": page_obj.has_next(),
-                "has_previous": page_obj.has_previous(),
-                "results": serializer.data,
-            })
+            return Response({**meta, "results": serializer.data})
 
         serializer = AdminLiveAttemptSerializer(queryset[:150], many=True)
         return Response(serializer.data)
@@ -3245,6 +3261,11 @@ class AdminResultsView(APIView):
                 | Q(candidate__college__icontains=search)
             )
 
+        if request.query_params.get("page"):
+            page_obj, meta = _paginate_queryset(request, queryset, default_page_size=25)
+            serializer = AdminResultSerializer(page_obj.object_list, many=True)
+            return Response({**meta, "results": serializer.data})
+
         serializer = AdminResultSerializer(queryset[:150], many=True)
         return Response(serializer.data)
 
@@ -3291,6 +3312,11 @@ class AdminIntegrityEventsView(APIView):
                 | Q(event_id__icontains=search)
                 | Q(review_notes__icontains=search)
             )
+
+        if request.query_params.get("page"):
+            page_obj, meta = _paginate_queryset(request, queryset, default_page_size=25)
+            serializer = AdminIntegrityEventSerializer(page_obj.object_list, many=True)
+            return Response({**meta, "results": serializer.data})
 
         serializer = AdminIntegrityEventSerializer(queryset[:200], many=True)
         return Response(serializer.data)
@@ -6865,6 +6891,11 @@ class AdminProctoringSessionsListView(APIView):
                 | Q(assessment__code__icontains=search)
             )
 
+        if request.query_params.get("page"):
+            page_obj, meta = _paginate_queryset(request, qs, default_page_size=25)
+            serializer = AdminProctoringSessionListSerializer(page_obj.object_list, many=True)
+            return Response({**meta, "results": serializer.data}, status=status.HTTP_200_OK)
+
         serializer = AdminProctoringSessionListSerializer(qs, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -7020,7 +7051,13 @@ class AdminProctoringIncidentTimelineView(APIView):
                 | Q(proctoring_session__assessment_session__state=AssessmentAttempt.State.AUTO_SUBMITTED)
             )
 
-        events = list(qs[:250])
+        page_param = request.query_params.get("page")
+        page_meta = None
+        if page_param:
+            page_obj, page_meta = _paginate_queryset(request, qs, default_page_size=25)
+            events = list(page_obj.object_list)
+        else:
+            events = list(qs[:250])
 
         # Compute occurrence counts per (session, event_type) in a single grouped query
         session_ids = {ev.proctoring_session_id for ev in events}
@@ -7065,6 +7102,8 @@ class AdminProctoringIncidentTimelineView(APIView):
                 "reviewed_at": ev.reviewed_at,
             })
 
+        if page_meta is not None:
+            return Response({**page_meta, "results": items, "incidents": items}, status=status.HTTP_200_OK)
         return Response({"incidents": items, "count": len(items)}, status=status.HTTP_200_OK)
 
 

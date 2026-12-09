@@ -9,6 +9,9 @@ from apps.assessments.models import (
     Candidate,
     College,
     Department,
+    IntegrityEvent,
+    ProctoringEvent,
+    ProctoringSession,
 )
 
 
@@ -230,3 +233,103 @@ class Phase2AdminUXBackendTests(TestCase):
             format="json",
         )
         self.assertEqual(ok_reg.status_code, 201)
+
+    def test_admin_monitoring_endpoints_server_side_pagination(self):
+        assessment = Assessment.objects.create(
+            title="Paginated Sentinel Assessment",
+            code="PAG2026",
+            total_marks=50,
+            duration_minutes=45,
+        )
+        attempts = []
+        for i in range(12):
+            cand = Candidate.objects.create(
+                full_name=f"Monitor Student {i:02d}",
+                register_number=f"MON2026_{i:03d}",
+                email=f"mon{i:02d}@test.edu",
+                college=self.ready_college.name,
+                college_ref=self.ready_college,
+                department=self.ready_dept.name,
+                department_ref=self.ready_dept,
+                year_of_study="3rd Year",
+                phone_number=f"99887766{i:02d}",
+            )
+            state = (
+                AssessmentAttempt.State.IN_PROGRESS
+                if i < 6
+                else AssessmentAttempt.State.SUBMITTED
+            )
+            attempt = AssessmentAttempt.objects.create(
+                candidate=cand,
+                assessment=assessment,
+                snapshot_total_marks=50,
+                total_score=40 if state == AssessmentAttempt.State.SUBMITTED else 0,
+                state=state,
+            )
+            attempts.append(attempt)
+
+            IntegrityEvent.objects.create(
+                attempt=attempt,
+                event_type=IntegrityEvent.EventType.TAB_HIDDEN,
+                event_id=f"ie-{i}",
+            )
+            proc_session = ProctoringSession.objects.create(
+                assessment_session=attempt,
+                student=cand,
+                assessment=assessment,
+                status=ProctoringSession.SessionStatus.ACTIVE,
+            )
+            ProctoringEvent.objects.create(
+                proctoring_session=proc_session,
+                event_type=ProctoringEvent.EventType.TAB_SWITCHED,
+                severity=ProctoringEvent.Severity.WARNING,
+                event_id=f"pe-{i}",
+            )
+
+        # 1. Live attempts pagination
+        live_p1 = self.admin_client.get(
+            "/api/csl-admin/attempts/live/", {"page": 1, "page_size": 10}
+        )
+        self.assertEqual(live_p1.status_code, 200)
+        self.assertEqual(live_p1.data["count"], 12)
+        self.assertEqual(live_p1.data["num_pages"], 2)
+        self.assertEqual(len(live_p1.data["results"]), 10)
+        live_p2 = self.admin_client.get(
+            "/api/csl-admin/attempts/live/", {"page": 2, "page_size": 10}
+        )
+        self.assertEqual(live_p2.status_code, 200)
+        self.assertEqual(len(live_p2.data["results"]), 2)
+
+        # 2. Results pagination (only submitted/evaluated attempts)
+        res_p1 = self.admin_client.get(
+            "/api/csl-admin/results/", {"page": 1, "page_size": 4}
+        )
+        self.assertEqual(res_p1.status_code, 200)
+        self.assertEqual(res_p1.data["count"], 6)
+        self.assertEqual(res_p1.data["num_pages"], 2)
+        self.assertEqual(len(res_p1.data["results"]), 4)
+
+        # 3. Integrity events pagination
+        ie_p1 = self.admin_client.get(
+            "/api/csl-admin/integrity-events/", {"page": 1, "page_size": 10}
+        )
+        self.assertEqual(ie_p1.status_code, 200)
+        self.assertEqual(ie_p1.data["count"], 12)
+        self.assertEqual(len(ie_p1.data["results"]), 10)
+
+        # 4. Proctoring sessions pagination
+        ps_p1 = self.admin_client.get(
+            "/api/csl-admin/proctoring/sessions/", {"page": 1, "page_size": 10}
+        )
+        self.assertEqual(ps_p1.status_code, 200)
+        self.assertEqual(ps_p1.data["count"], 12)
+        self.assertEqual(len(ps_p1.data["results"]), 10)
+
+        # 5. Proctoring incident timeline pagination
+        pi_p1 = self.admin_client.get(
+            "/api/csl-admin/proctoring/incidents/", {"page": 1, "page_size": 10}
+        )
+        self.assertEqual(pi_p1.status_code, 200)
+        self.assertEqual(pi_p1.data["count"], 12)
+        self.assertEqual(len(pi_p1.data["results"]), 10)
+

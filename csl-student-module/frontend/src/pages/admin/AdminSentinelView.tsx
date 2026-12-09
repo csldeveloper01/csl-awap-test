@@ -3,14 +3,17 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { adminKeys, useDebouncedValue } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
-import { PageContainer, SectionHeader, StatusBadge, EmptyState } from '../../components/ui';
+import { PageContainer, SectionHeader, StatusBadge, EmptyState, PaginationBar } from '../../components/ui';
+import { ModalPortal } from '../../components/admin/ModalPortal';
+import { TableRowSkeleton } from '../../components/admin/SkeletonLoaders';
 import {
-  getAdminProctoringSessions,
+  getAdminProctoringSessionsPaginated,
   getAdminProctoringSessionDetail,
   reviewAdminProctoringSession,
   fetchAdminProctoringEvidenceBlob,
-  getAdminProctoringIncidents,
+  getAdminProctoringIncidentsPaginated,
   reviewAdminProctoringIncident,
+  type PaginatedResponse,
   type AdminProctoringSessionSummary,
   type AdminProctoringSessionDetail,
   type AdminProctoringIncidentItem,
@@ -163,6 +166,20 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
   const [incidentSeverityFilter, setIncidentSeverityFilter] = useState<string>('');
   const [incidentAutoSubmittedOnly, setIncidentAutoSubmittedOnly] = useState<boolean>(false);
 
+  // Independent Pagination State for Sessions and Incidents
+  const [sessionsPage, setSessionsPage] = useState<number>(1);
+  const [sessionsPageSize, setSessionsPageSize] = useState<number>(25);
+  const [incidentsPage, setIncidentsPage] = useState<number>(1);
+  const [incidentsPageSize, setIncidentsPageSize] = useState<number>(25);
+
+  useEffect(() => {
+    setSessionsPage(1);
+  }, [selectedAssessment, selectedStatus, selectedRiskLevel, selectedReviewStatus, flaggedOnly, debouncedSearch]);
+
+  useEffect(() => {
+    setIncidentsPage(1);
+  }, [debouncedSearch, selectedAssessment, incidentEventTypeFilter, incidentSeverityFilter, incidentAutoSubmittedOnly]);
+
   // Active Dossier Modal
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [sessionDetail, setSessionDetail] = useState<AdminProctoringSessionDetail | null>(null);
@@ -186,22 +203,30 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
       review_status: selectedReviewStatus || undefined,
       flagged: flaggedOnly ? true : undefined,
       search: debouncedSearch || undefined,
+      page: sessionsPage,
+      page_size: sessionsPageSize,
     }),
-    [selectedAssessment, selectedStatus, selectedRiskLevel, selectedReviewStatus, flaggedOnly, debouncedSearch]
+    [selectedAssessment, selectedStatus, selectedRiskLevel, selectedReviewStatus, flaggedOnly, debouncedSearch, sessionsPage, sessionsPageSize]
   );
 
   const {
-    data: sessions = [],
+    data: sessionsPageData,
     isLoading: loading,
+    isFetching: isFetchingSessions,
+    isPlaceholderData: isPlaceholderSessions,
     error: sessionsQueryError,
     refetch: refetchSessions,
-  } = useQuery<AdminProctoringSessionSummary[]>({
+  } = useQuery<PaginatedResponse<AdminProctoringSessionSummary>>({
     queryKey: adminKeys.sentinelSessionsList(sessionFilters),
-    queryFn: () => getAdminProctoringSessions(sessionFilters),
+    queryFn: () => getAdminProctoringSessionsPaginated(sessionFilters),
     placeholderData: keepPreviousData,
     staleTime: 12_000,
     refetchInterval: autoRefresh && sentinelTab === 'sessions' ? 15_000 : false,
   });
+
+  const sessions = sessionsPageData?.results || [];
+  const sessionsTotalCount = sessionsPageData?.count ?? sessions.length;
+  const sessionsTotalPages = sessionsPageData?.num_pages ?? 1;
 
   const error =
     (sessionsQueryError as any)?.response?.data?.detail ||
@@ -218,24 +243,33 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
       event_type: incidentEventTypeFilter || undefined,
       severity: incidentSeverityFilter || undefined,
       auto_submitted_only: incidentAutoSubmittedOnly || undefined,
+      page: incidentsPage,
+      page_size: incidentsPageSize,
     }),
-    [debouncedSearch, selectedAssessment, incidentEventTypeFilter, incidentSeverityFilter, incidentAutoSubmittedOnly]
+    [debouncedSearch, selectedAssessment, incidentEventTypeFilter, incidentSeverityFilter, incidentAutoSubmittedOnly, incidentsPage, incidentsPageSize]
   );
 
   const {
-    data: incidents = [],
+    data: incidentsPageData,
     isLoading: incidentsLoading,
+    isFetching: isFetchingIncidents,
+    isPlaceholderData: isPlaceholderIncidents,
+    error: incidentsQueryError,
     refetch: refetchIncidents,
-  } = useQuery<AdminProctoringIncidentItem[]>({
+  } = useQuery<PaginatedResponse<AdminProctoringIncidentItem> & { incidents?: AdminProctoringIncidentItem[] }>({
     queryKey: adminKeys.sentinelIncidentsList(incidentFilters),
-    queryFn: async () => {
-      const data = await getAdminProctoringIncidents(incidentFilters);
-      return data.incidents || [];
-    },
+    queryFn: () => getAdminProctoringIncidentsPaginated(incidentFilters),
     enabled: sentinelTab === 'incidents',
     placeholderData: keepPreviousData,
     staleTime: 15_000,
   });
+
+  const incidents = incidentsPageData?.results || incidentsPageData?.incidents || [];
+  const incidentsTotalCount = incidentsPageData?.count ?? incidents.length;
+  const incidentsTotalPages = incidentsPageData?.num_pages ?? 1;
+  const incidentsError =
+    (incidentsQueryError as any)?.response?.data?.detail ||
+    (incidentsQueryError ? 'Failed to load incident timeline.' : '');
 
   const loadIncidents = async () => {
     await refetchIncidents();
@@ -247,14 +281,24 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
   ) => {
     try {
       const res = await reviewAdminProctoringIncident(eventId, reviewStatus);
-      queryClient.setQueriesData<AdminProctoringIncidentItem[]>(
+      queryClient.setQueriesData<any>(
         { queryKey: adminKeys.sentinelIncidentsRoot },
-        (prev) =>
-          Array.isArray(prev)
-            ? prev.map((item) =>
+        (prev: any) => {
+          if (Array.isArray(prev)) {
+            return prev.map((item) =>
+              item.id === eventId ? { ...item, review_status: res.review_status as any } : item
+            );
+          }
+          if (prev && Array.isArray(prev.results)) {
+            return {
+              ...prev,
+              results: prev.results.map((item: AdminProctoringIncidentItem) =>
                 item.id === eventId ? { ...item, review_status: res.review_status as any } : item
-              )
-            : prev
+              ),
+            };
+          }
+          return prev;
+        }
       );
     } catch {
       alert('Failed to update incident review status.');
@@ -309,16 +353,28 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
       const updated = await getAdminProctoringSessionDetail(activeSessionId);
       queryClient.setQueryData(adminKeys.sentinelSessionDetail(activeSessionId), updated);
       setSessionDetail(updated);
-      queryClient.setQueriesData<AdminProctoringSessionSummary[]>(
+      queryClient.setQueriesData<any>(
         { queryKey: adminKeys.sentinelSessionsRoot },
-        (prev) =>
-          Array.isArray(prev)
-            ? prev.map((s) =>
+        (prev: any) => {
+          if (Array.isArray(prev)) {
+            return prev.map((s) =>
+              s.id === activeSessionId
+                ? { ...s, review_status: updated.review_status }
+                : s
+            );
+          }
+          if (prev && Array.isArray(prev.results)) {
+            return {
+              ...prev,
+              results: prev.results.map((s: AdminProctoringSessionSummary) =>
                 s.id === activeSessionId
                   ? { ...s, review_status: updated.review_status }
                   : s
-              )
-            : prev
+              ),
+            };
+          }
+          return prev;
+        }
       );
     } catch (err: any) {
       alert(err?.response?.data?.detail || 'Failed to submit review decision.');
@@ -444,7 +500,7 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
           className={sentinelTab === 'sessions' ? 'csl-btn-primary' : 'csl-btn-secondary'}
           style={{ padding: '7px 14px', fontSize: '12.5px' }}
         >
-          Monitoring Sessions ({sessions.length})
+          Monitoring Sessions ({sessionsTotalCount})
         </button>
         <button
           type="button"
@@ -453,7 +509,7 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
           className={sentinelTab === 'incidents' ? 'csl-btn-primary' : 'csl-btn-secondary'}
           style={{ padding: '7px 14px', fontSize: '12.5px' }}
         >
-          Incident Timeline {incidents.length > 0 ? `(${incidents.length})` : ''}
+          Incident Timeline {incidentsTotalCount > 0 ? `(${incidentsTotalCount})` : ''}
         </button>
       </div>
 
@@ -615,26 +671,23 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
       {/* ─── 3. SESSIONS TABLE ───────────────────────────────────────────── */}
       {sentinelTab === 'sessions' && (
       <div className="csl-card" style={{ padding: 0, overflow: 'hidden' }}>
+        {isFetchingSessions && !loading && (
+          <div style={{ padding: '6px 16px', fontSize: '11.5px', color: tokens.textMuted, borderBottom: `1px solid ${tokens.borderLight}`, backgroundColor: tokens.surfaceElevated }}>
+            Refreshing live proctoring sessions...
+          </div>
+        )}
         {loading && (
-          <div style={{ padding: '40px', textAlign: 'center', color: tokens.textMuted }}>
-            <div
-              style={{
-                width: '30px',
-                height: '30px',
-                border: `3px solid ${tokens.border}`,
-                borderTopColor: tokens.cslBlue,
-                borderRadius: '50%',
-                animation: 'spin 1s linear infinite',
-                margin: '0 auto 12px',
-              }}
-            />
-            Loading Sentinel integrity sessions...
+          <div style={{ padding: '12px 16px' }}>
+            <TableRowSkeleton rows={6} columns={8} />
           </div>
         )}
 
         {error && (
-          <div style={{ padding: '20px', textAlign: 'center', color: tokens.dangerText, backgroundColor: tokens.dangerBg }}>
-            {error}
+          <div style={{ padding: '20px', textAlign: 'center', color: tokens.dangerText, backgroundColor: tokens.dangerBg, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+            <span>{error}</span>
+            <button type="button" onClick={loadSessions} className="csl-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
+              Retry
+            </button>
           </div>
         )}
 
@@ -810,6 +863,23 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
             </table>
           </div>
         )}
+        {!loading && !error && sessionsTotalCount > 0 && (
+          <PaginationBar
+            currentPage={sessionsPage}
+            totalPages={sessionsTotalPages}
+            totalCount={sessionsTotalCount}
+            pageSize={sessionsPageSize}
+            onPageChange={setSessionsPage}
+            onPageSizeChange={(size) => {
+              setSessionsPageSize(size);
+              setSessionsPage(1);
+            }}
+            isFetching={isFetchingSessions}
+            isPlaceholderData={isPlaceholderSessions}
+            itemLabel="sessions"
+            testId="sentinel-sessions-pagination"
+          />
+        )}
       </div>
       )}
       {sentinelTab === 'incidents' && (
@@ -863,9 +933,21 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
           </div>
 
           <div style={{ overflowX: 'auto' }}>
+            {isFetchingIncidents && !incidentsLoading && (
+              <div style={{ padding: '6px 12px', fontSize: '11.5px', color: tokens.textMuted, borderBottom: `1px solid ${tokens.borderLight}`, backgroundColor: tokens.surfaceElevated }}>
+                Refreshing incident timeline...
+              </div>
+            )}
             {incidentsLoading ? (
-              <div style={{ padding: '24px', textAlign: 'center', color: tokens.textMuted, fontSize: '13px' }}>
-                Loading incident timeline...
+              <div style={{ padding: '12px' }}>
+                <TableRowSkeleton rows={6} columns={7} />
+              </div>
+            ) : incidentsError ? (
+              <div style={{ padding: '20px', textAlign: 'center', color: tokens.dangerText, backgroundColor: tokens.dangerBg, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                <span>{incidentsError}</span>
+                <button type="button" onClick={loadIncidents} className="csl-btn-secondary" style={{ padding: '4px 10px', fontSize: '12px' }}>
+                  Retry
+                </button>
               </div>
             ) : incidents.length === 0 ? (
               <EmptyState title="No incidents match filters" description="Adjust filters or refresh timeline." />
@@ -949,26 +1031,31 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
               </table>
             )}
           </div>
+          {!incidentsLoading && !incidentsError && incidentsTotalCount > 0 && (
+            <PaginationBar
+              currentPage={incidentsPage}
+              totalPages={incidentsTotalPages}
+              totalCount={incidentsTotalCount}
+              pageSize={incidentsPageSize}
+              onPageChange={setIncidentsPage}
+              onPageSizeChange={(size) => {
+                setIncidentsPageSize(size);
+                setIncidentsPage(1);
+              }}
+              isFetching={isFetchingIncidents}
+              isPlaceholderData={isPlaceholderIncidents}
+              itemLabel="incidents"
+              testId="sentinel-incidents-pagination"
+            />
+          )}
         </div>
       )}
 
       {/* ─── 4. DETAILED DOSSIER INSPECTION MODAL ────────────────────────── */}
-      {activeSessionId && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.65)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            padding: '20px',
-            backdropFilter: 'blur(4px)',
-          }}
-          onClick={handleCloseDossier}
-        >
+      <ModalPortal isOpen={Boolean(activeSessionId)} onClose={handleCloseDossier} padding="20px" backdropColor="rgba(15, 23, 42, 0.65)">
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: tokens.surfaceCard,
               color: tokens.textPrimary,
@@ -1396,26 +1483,14 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
               </div>
             )}
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── 5. FULLSCREEN EVIDENCE LIGHTBOX ────────────────────────────── */}
-      {lightboxEvidence && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.88)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10000,
-            padding: '24px',
-          }}
-          onClick={() => setLightboxEvidence(null)}
-        >
+      <ModalPortal isOpen={Boolean(lightboxEvidence)} onClose={() => setLightboxEvidence(null)} padding="24px" backdropColor="rgba(0, 0, 0, 0.88)">
+        {lightboxEvidence && (
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               position: 'relative',
               maxWidth: '90vw',
@@ -1470,8 +1545,8 @@ export const AdminSentinelView: React.FC<AdminSentinelViewProps> = ({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
     </PageContainer>
   );
 };

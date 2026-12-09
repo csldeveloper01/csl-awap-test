@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { CloseIcon } from '../common/Icons';
 import { useAdminTheme } from '../../utils/adminTheme';
+import { ModalPortal } from './ModalPortal';
 
 export interface AccessibleModalProps {
   isOpen: boolean;
@@ -33,122 +34,72 @@ export function AccessibleModal({
 }: AccessibleModalProps) {
   const { tokens } = useAdminTheme();
   const modalRef = useRef<HTMLDivElement>(null);
-  const previouslyFocusedElementRef = useRef<HTMLElement | null>(null);
-  const prevOpenRef = useRef(false);
-  const onCloseRef = useRef(onClose);
+  const titleId = useId();
+  const descId = useId();
 
   useEffect(() => {
-    onCloseRef.current = onClose;
-  });
-
-  useEffect(() => {
-    if (isOpen) {
-      if (!prevOpenRef.current) {
-        previouslyFocusedElementRef.current = document.activeElement as HTMLElement;
-        document.body.style.overflow = 'hidden';
-
-        const timer = setTimeout(() => {
-          if (modalRef.current) {
-            const focusable = modalRef.current.querySelectorAll<HTMLElement>(
-              'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-            );
-            if (focusable.length > 0) {
-              focusable[0].focus();
-            } else {
-              modalRef.current.focus();
-            }
-          }
-        }, 50);
-
-        prevOpenRef.current = true;
-        return () => clearTimeout(timer);
+    if (!isOpen) return;
+    const timer = window.setTimeout(() => {
+      if (modalRef.current) {
+        const focusable = modalRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length > 0) {
+          focusable[0].focus();
+        } else {
+          modalRef.current.focus();
+        }
       }
-    } else if (prevOpenRef.current) {
-      prevOpenRef.current = false;
-      document.body.style.overflow = '';
-      if (previouslyFocusedElementRef.current) {
-        previouslyFocusedElementRef.current.focus();
-      }
-    }
+    }, 30);
+    return () => window.clearTimeout(timer);
   }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
+    const handleTab = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !modalRef.current) return;
+      const focusable = modalRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (focusable.length === 0) return;
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCloseRef.current();
-        return;
-      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
 
-      if (e.key === 'Tab') {
-        if (!modalRef.current) return;
-        const focusable = modalRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusable.length === 0) return;
-
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else if (document.activeElement === last) {
+      if (e.shiftKey) {
+        if (document.activeElement === first) {
           e.preventDefault();
-          first.focus();
+          last.focus();
         }
+      } else if (document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleTab);
+    return () => window.removeEventListener('keydown', handleTab);
   }, [isOpen]);
-
-  if (!isOpen) return null;
 
   const resolvedMaxWidth = maxWidth || SIZE_MAP[size] || '640px';
   const isFull = size === 'full';
 
   return (
-    <div
-      role="presentation"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(16, 19, 24, 0.62)',
-        backdropFilter: 'blur(3px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 9999,
-        padding: isFull ? '12px' : '16px',
-        animation: 'cslModalFadeIn 0.15s ease-out',
-        fontFamily: tokens.fontFamily,
-      }}
-      onClick={(e) => {
-        if (closeOnBackdropClick && e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
+    <ModalPortal
+      isOpen={isOpen}
+      onClose={onClose}
+      closeOnBackdropClick={closeOnBackdropClick}
+      padding={isFull ? '12px' : '16px'}
     >
-      <style>{`
-        @keyframes cslModalFadeIn {
-          from { opacity: 0; transform: scale(0.985); }
-          to { opacity: 1; transform: scale(1); }
-        }
-      `}</style>
       <div
         ref={modalRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="accessible-modal-title"
-        aria-describedby={description ? 'accessible-modal-desc' : undefined}
+        aria-labelledby={titleId}
+        aria-describedby={description ? descId : undefined}
         tabIndex={-1}
         style={{
+          pointerEvents: 'auto',
           backgroundColor: tokens.surfaceCard,
           color: tokens.textPrimary,
           border: `1px solid ${tokens.border}`,
@@ -179,7 +130,7 @@ export function AccessibleModal({
         >
           <div style={{ minWidth: 0 }}>
             <h2
-              id="accessible-modal-title"
+              id={titleId}
               style={{
                 margin: 0,
                 fontSize: '18px',
@@ -193,7 +144,7 @@ export function AccessibleModal({
             </h2>
             {description && (
               <p
-                id="accessible-modal-desc"
+                id={descId}
                 style={{
                   margin: '4px 0 0',
                   fontSize: '13px',
@@ -248,6 +199,6 @@ export function AccessibleModal({
           {children}
         </div>
       </div>
-    </div>
+    </ModalPortal>
   );
 }

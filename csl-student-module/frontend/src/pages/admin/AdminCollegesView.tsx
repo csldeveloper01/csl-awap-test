@@ -11,6 +11,8 @@ import {
 import { formatApiError } from '../../utils/errorFormatter';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
+import { ModalPortal } from '../../components/admin/ModalPortal';
+import { TableRowSkeleton } from '../../components/admin/SkeletonLoaders';
 import { AsyncButton, PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, useToast } from '../../components/ui';
 import {
   getAdminColleges,
@@ -752,8 +754,8 @@ export function AdminCollegesView() {
           </div>
 
           {loading ? (
-            <div style={{ padding: '48px', textAlign: 'center', color: tokens.textMuted, fontWeight: 500 }}>
-              Loading colleges directory...
+            <div style={{ padding: '16px' }}>
+              <TableRowSkeleton rows={6} columns={7} />
             </div>
           ) : colleges.length === 0 ? (
             <div style={{ padding: '24px' }}>
@@ -1022,19 +1024,7 @@ export function AdminCollegesView() {
       </div>
 
       {/* ─── CREATE COLLEGE MODAL ────────────────────────────────────── */}
-      {showCreateModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={showCreateModal} onClose={() => setShowCreateModal(false)}>
           <div
             style={{
               backgroundColor: tokens.surfaceCard,
@@ -1181,23 +1171,11 @@ export function AdminCollegesView() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── IMPORT CANDIDATES MODAL ─────────────────────────────────── */}
-      {showImportModal && selectedCollege && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(showImportModal && selectedCollege)} onClose={() => setShowImportModal(false)}>
+        {selectedCollege && (
           <div
             style={{
               backgroundColor: tokens.surfaceCard,
@@ -1308,23 +1286,12 @@ export function AdminCollegesView() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* ─── COLLEGE DETAIL MODAL ───────────────────────────────────── */}
-      {showDetailModal && selectedCollege && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(showDetailModal && selectedCollege)} onClose={() => setShowDetailModal(false)}>
+        {selectedCollege && (
           <div
             style={{
               backgroundColor: tokens.surfaceCard,
@@ -1720,23 +1687,11 @@ export function AdminCollegesView() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
           {/* ─── DIRECTORY IMPORT MODAL (PHASE 2.1) ────────────────────── */}
       {/* ─── EDIT COLLEGE MODAL ─────────────────────────────────────── */}
-      {showEditModal && editingCollege && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(showEditModal && editingCollege)} onClose={() => setShowEditModal(false)}>
           <div
             style={{
               backgroundColor: tokens.surfaceCard,
@@ -1924,23 +1879,11 @@ export function AdminCollegesView() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── MERGE DUPLICATE COLLEGE MODAL ─────────────────────────── */}
-      {showMergeModal && mergeSourceCollege && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(showMergeModal && mergeSourceCollege)} onClose={() => setShowMergeModal(false)}>
+        {mergeSourceCollege && (
           <div
             style={{
               backgroundColor: tokens.surfaceCard,
@@ -2034,23 +1977,10 @@ export function AdminCollegesView() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
       
-      {showDirectoryImportModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            zIndex: 100,
-            padding: '20px',
-          }}
-        >
+      <ModalPortal isOpen={showDirectoryImportModal} onClose={() => setShowDirectoryImportModal(false)} padding="20px">
           <div
             style={{
               maxWidth: '560px',
@@ -2165,8 +2095,7 @@ export function AdminCollegesView() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
     </PageContainer>
   );
 }

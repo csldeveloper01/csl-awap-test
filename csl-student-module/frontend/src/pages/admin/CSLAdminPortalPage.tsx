@@ -494,6 +494,7 @@ export function CSLAdminPortalPage() {
 
       {/* ─── 1. STITCH CHARCOAL SIDEBAR (#171717) ─────────────────────────── */}
       <aside
+        className="csl-sidebar-aside"
         style={{
           width: sidebarWidth,
           minWidth: sidebarWidth,
@@ -510,53 +511,80 @@ export function CSLAdminPortalPage() {
           bottom: 0,
           left: 0,
           zIndex: 100,
+          overflow: 'hidden',
           transform: isMobileDrawerMode && !mobileMenuOpen ? 'translateX(-100%)' : 'translateX(0)',
-          transition: 'transform 180ms cubic-bezier(0.2, 0, 0, 1), width 180ms cubic-bezier(0.2, 0, 0, 1)',
         }}
       >
         {/* Brand Header */}
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto' }}>
           <div
             style={{
-              height: '56px',
-              minHeight: '56px',
-              padding: showLabels ? '0 16px' : '0 12px',
+              height: '64px',
+              minHeight: '64px',
+              padding: showLabels ? '8px 14px' : '8px 10px',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: showLabels ? 'space-between' : 'center',
+              justifyContent: isMobileDrawerMode ? 'space-between' : 'center',
+              gap: '8px',
               borderBottom: `1px solid ${tokens.sidebarBorder}`,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+            {showLabels ? (
               <div
+                data-testid="sidebar-brand-expanded"
                 style={{
-                  width: '32px',
-                  height: '32px',
+                  backgroundColor: '#FFFFFF',
                   borderRadius: '8px',
-                  backgroundColor: tokens.sidebarAccent,
-                  color: '#111827',
+                  padding: '5px 10px',
+                  height: '44px',
+                  width: isMobileDrawerMode ? 'calc(100% - 38px)' : '100%',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontWeight: 700,
-                  fontSize: '14px',
-                  fontFamily: tokens.monoFamily,
-                  flexShrink: 0,
+                  overflow: 'hidden',
+                  boxSizing: 'border-box',
                 }}
               >
-                {'</>'}
+                <img
+                  src="/CSL-TYPOGRAPHY.png"
+                  alt="CSL Assessment Platform"
+                  style={{
+                    height: '32px',
+                    width: 'auto',
+                    maxWidth: '100%',
+                    objectFit: 'contain',
+                    display: 'block',
+                  }}
+                />
               </div>
-              {showLabels && (
-                <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                  <span style={{ fontSize: '14px', fontWeight: 600, color: tokens.sidebarText, lineHeight: '18px' }}>
-                    CSL Console
-                  </span>
-                  <span style={{ fontSize: '11px', fontWeight: 500, color: tokens.sidebarMuted, lineHeight: '14px' }}>
-                    Assessment Platform
-                  </span>
-                </div>
-              )}
-            </div>
+            ) : (
+              <div
+                data-testid="sidebar-brand-collapsed"
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '8px',
+                  padding: '4px',
+                  width: '40px',
+                  height: '40px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  overflow: 'hidden',
+                  boxSizing: 'border-box',
+                }}
+              >
+                <img
+                  src="/CSL -BOOK.png"
+                  alt="CSL"
+                  style={{
+                    width: '32px',
+                    height: '32px',
+                    objectFit: 'contain',
+                    display: 'block',
+                  }}
+                />
+              </div>
+            )}
 
             {isMobileDrawerMode && (
               <button
@@ -584,39 +612,54 @@ export function CSLAdminPortalPage() {
                 ✕
               </button>
             )}
+          </div>
 
-            {!isMobileDrawerMode && (
+          {/* Centered Sidebar Collapse/Expand Toggle */}
+          {!isMobileDrawerMode && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '8px 12px',
+                borderBottom: `1px solid ${tokens.sidebarBorder}`,
+              }}
+            >
               <button
                 type="button"
+                data-testid="sidebar-collapse-toggle"
                 onClick={toggleLeftSidebar}
                 title={leftSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
                 aria-label={leftSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
                 style={{
-                  width: '28px',
+                  width: leftSidebarCollapsed ? '36px' : '100%',
+                  maxWidth: leftSidebarCollapsed ? '36px' : '120px',
                   height: '28px',
                   borderRadius: '6px',
-                  border: 'none',
-                  backgroundColor: 'transparent',
+                  border: `1px solid ${tokens.sidebarBorder}`,
+                  backgroundColor: tokens.sidebarSurface,
                   color: tokens.sidebarMuted,
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
+                  gap: '6px',
                   cursor: 'pointer',
                   flexShrink: 0,
+                  transition: 'background-color 150ms ease, color 150ms ease, width 220ms cubic-bezier(0.22, 1, 0.36, 1)',
                 }}
                 onMouseEnter={(e) => {
-                  e.currentTarget.style.backgroundColor = tokens.sidebarSurface;
+                  e.currentTarget.style.backgroundColor = tokens.sidebarActive;
                   e.currentTarget.style.color = tokens.sidebarText;
                 }}
                 onMouseLeave={(e) => {
-                  e.currentTarget.style.backgroundColor = 'transparent';
+                  e.currentTarget.style.backgroundColor = tokens.sidebarSurface;
                   e.currentTarget.style.color = tokens.sidebarMuted;
                 }}
               >
                 {leftSidebarCollapsed ? <ChevronRightIcon size={15} /> : <ChevronLeftIcon size={15} />}
               </button>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Grouped Navigation */}
           <nav
@@ -696,7 +739,7 @@ export function CSLAdminPortalPage() {
                           {item.icon}
                         </span>
                         {showLabels && (
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <span className="csl-sidebar-nav-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {item.label}
                           </span>
                         )}

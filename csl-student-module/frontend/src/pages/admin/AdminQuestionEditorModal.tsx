@@ -8,6 +8,7 @@ import {
 } from '../../api/admin';
 import { formatApiError } from '../../utils/errorFormatter';
 import { useAdminTheme } from '../../utils/adminTheme';
+import { ModalPortal } from '../../components/admin/ModalPortal';
 
 export function isCodingQuestion(q?: Partial<AdminQuestion> | null): boolean {
   if (!q) return false;
@@ -357,25 +358,10 @@ export function AdminQuestionEditorModal({
     null;
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(11, 46, 111, 0.65)',
-        backdropFilter: 'blur(5px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 1000,
-        padding: '20px 16px',
-        boxSizing: 'border-box',
-        fontFamily: tokens.fontFamily,
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleAttemptClose();
-      }}
-    >
+    <ModalPortal isOpen={true} onClose={handleAttemptClose} padding="20px 16px" backdropColor="rgba(11, 46, 111, 0.65)">
       <div
+        role="dialog"
+        aria-modal="true"
         style={{
           width: '95vw',
           maxWidth: '1280px',
@@ -1562,6 +1548,6 @@ export function AdminQuestionEditorModal({
           </form>
         </div>
       </div>
-    </div>
+    </ModalPortal>
   );
 }

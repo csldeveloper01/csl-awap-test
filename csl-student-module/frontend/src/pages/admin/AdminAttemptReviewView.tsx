@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { PageContainer, StatusBadge } from '../../components/ui';
+import { ModalPortal } from '../../components/admin/ModalPortal';
 import {
   getAdminAttemptReview,
   updateAdminAttemptReviewStatus,
@@ -1767,20 +1768,10 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
       </div>
 
       {/* Flag / Clear Flag Modal */}
-      {showFlagModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(11, 46, 111, 0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '20px',
-          }}
-        >
+      <ModalPortal isOpen={showFlagModal} onClose={() => setShowFlagModal(false)} padding="20px">
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: '#FFFFFF',
               borderRadius: '16px',
@@ -1860,24 +1851,13 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* Review Event Modal from Attempt Review Screen */}
-      {selectedEvent && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(11, 46, 111, 0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '20px',
-          }}
-        >
+      <ModalPortal isOpen={Boolean(selectedEvent)} onClose={() => setSelectedEvent(null)} padding="20px">
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: '#FFFFFF',
               borderRadius: '16px',
@@ -1961,8 +1941,7 @@ export function AdminAttemptReviewView({ attemptId, onBack }: AdminAttemptReview
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
     </PageContainer>
   );
 }

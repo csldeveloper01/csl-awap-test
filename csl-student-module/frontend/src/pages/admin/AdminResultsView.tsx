@@ -1,14 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminKeys, useDebouncedValue } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
-import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, ProgressBar } from '../../components/ui';
+import { TableRowSkeleton } from '../../components/admin/SkeletonLoaders';
+import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, ProgressBar, PaginationBar, useToast } from '../../components/ui';
 import {
-  getAdminResults,
+  getAdminResultsPaginated,
   deleteAdminAttempt,
   bulkDeleteAdminAttempts,
   exportAdvancedStudentData,
   type AdminResult,
+  type PaginatedResponse,
 } from '../../api/admin';
 
 interface AdminResultsViewProps {
@@ -17,17 +20,42 @@ interface AdminResultsViewProps {
 
 export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
   const { tokens } = useAdminTheme();
+  const { showToast } = useToast();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
-  const [submittedSearch, setSubmittedSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search.trim(), 250);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'csv' | null>(null);
 
-  const { data: results = [], isLoading: loading, refetch } = useQuery<AdminResult[]>({
-    queryKey: ['admin', 'results', submittedSearch],
-    queryFn: () => getAdminResults(submittedSearch ? { search: submittedSearch } : undefined),
+  useEffect(() => {
+    setPage(1);
+    setSelectedAttemptIds([]);
+  }, [debouncedSearch]);
+
+  const {
+    data: resultsPage,
+    isLoading: loading,
+    isFetching,
+    isPlaceholderData,
+    isError,
+    refetch,
+  } = useQuery<PaginatedResponse<AdminResult>>({
+    queryKey: adminKeys.resultsList({ search: debouncedSearch, page, pageSize }),
+    queryFn: () =>
+      getAdminResultsPaginated({
+        search: debouncedSearch || undefined,
+        page,
+        page_size: pageSize,
+      }),
     placeholderData: keepPreviousData,
     staleTime: 45_000,
   });
+
+  const results = resultsPage?.results ?? [];
+  const totalCount = resultsPage?.count ?? results.length;
+  const totalPages = Math.max(1, resultsPage?.num_pages ?? 1);
+  const currentPage = resultsPage?.current_page ?? page;
 
   const handleExportResults = async (format: 'xlsx' | 'csv') => {
     try {
@@ -37,8 +65,9 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
         search: search.trim() || undefined,
         filename: `csl_results_export_${new Date().toISOString().split('T')[0]}.${format}`,
       });
+      showToast({ type: 'success', title: 'Export Complete', message: `All filtered results exported to ${format.toUpperCase()}.` });
     } catch {
-      alert(`Failed to export results to ${format.toUpperCase()}.`);
+      showToast({ type: 'error', title: 'Export Failed', message: `Failed to export results to ${format.toUpperCase()}.` });
     } finally {
       setExportingFormat(null);
     }
@@ -49,17 +78,18 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
   const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const loadResults = async (query = '') => {
-    setSubmittedSearch(query);
-    if (query === submittedSearch) {
-      await refetch();
-    }
+    setSearch(query);
+    setPage(1);
+    await refetch();
   };
 
   const handleToggleSelectAllAttempts = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pageIds = results.map((r) => r.id);
     if (e.target.checked) {
-      setSelectedAttemptIds(results.map((r) => r.id));
+      setSelectedAttemptIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     } else {
-      setSelectedAttemptIds([]);
+      const pageSet = new Set(pageIds);
+      setSelectedAttemptIds((prev) => prev.filter((id) => !pageSet.has(id)));
     }
   };
 
@@ -78,12 +108,10 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
     try {
       await deleteAdminAttempt(res.id);
       setSelectedAttemptIds((prev) => prev.filter((id) => id !== res.id));
-      queryClient.setQueriesData<AdminResult[]>(
-        { queryKey: ['admin', 'results'] },
-        (prev) => (Array.isArray(prev) ? prev.filter((item) => item.id !== res.id) : prev)
-      );
+      void queryClient.invalidateQueries({ queryKey: adminKeys.resultsRoot });
+      showToast({ type: 'success', title: 'Attempt Deleted', message: `Deleted scorecard for ${res.candidate_name}.` });
     } catch {
-      alert('Failed to delete scorecard and attempt record.');
+      showToast({ type: 'error', title: 'Delete Failed', message: 'Failed to delete scorecard and attempt record.' });
     }
   };
 
@@ -96,16 +124,12 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
 
     try {
       setBulkDeleting(true);
-      const idsToRemove = new Set(selectedAttemptIds);
       const resp = await bulkDeleteAdminAttempts(selectedAttemptIds);
-      alert(resp.message);
+      showToast({ type: 'success', title: 'Bulk Delete Complete', message: resp.message });
       setSelectedAttemptIds([]);
-      queryClient.setQueriesData<AdminResult[]>(
-        { queryKey: ['admin', 'results'] },
-        (prev) => (Array.isArray(prev) ? prev.filter((item) => !idsToRemove.has(item.id)) : prev)
-      );
+      void queryClient.invalidateQueries({ queryKey: adminKeys.resultsRoot });
     } catch {
-      alert('Failed to bulk delete selected attempts.');
+      showToast({ type: 'error', title: 'Bulk Delete Failed', message: 'Failed to bulk delete selected attempts.' });
     } finally {
       setBulkDeleting(false);
     }
@@ -328,13 +352,14 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
               <th style={{ padding: '12px 16px', width: '40px', textAlign: 'center' }}>
                 <input
                   type="checkbox"
-                  checked={results.length > 0 && selectedAttemptIds.length === results.length}
+                  checked={results.length > 0 && results.every((r) => selectedAttemptIds.includes(r.id))}
                   ref={(el) => {
-                    if (el) el.indeterminate = selectedAttemptIds.length > 0 && selectedAttemptIds.length < results.length;
+                    const pageSelected = results.filter((r) => selectedAttemptIds.includes(r.id)).length;
+                    if (el) el.indeterminate = pageSelected > 0 && pageSelected < results.length;
                   }}
                   onChange={handleToggleSelectAllAttempts}
                   style={{ cursor: 'pointer', width: '15px', height: '15px', accentColor: tokens.cslBlue }}
-                  title="Select / Deselect All Results"
+                  title="Select / Deselect All Results on This Page"
                 />
               </th>
               <th style={{ padding: '12px 16px', fontWeight: 600, fontSize: '11.5px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Candidate Details</th>
@@ -351,8 +376,22 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={10} style={{ padding: '48px', textAlign: 'center', color: tokens.textMuted }}>
-                  Loading assessment results from database...
+                <td colSpan={10} style={{ padding: '12px 16px' }}>
+                  <TableRowSkeleton columns={10} rows={6} />
+                </td>
+              </tr>
+            ) : isError ? (
+              <tr>
+                <td colSpan={10} style={{ padding: '24px' }}>
+                  <EmptyState
+                    title="Failed to load assessment results"
+                    description="Unable to fetch finalized scorecards. Please retry."
+                    action={
+                      <button type="button" onClick={() => void refetch()} className="csl-btn-primary">
+                        Retry
+                      </button>
+                    }
+                  />
                 </td>
               </tr>
             ) : results.length === 0 ? (
@@ -508,6 +547,21 @@ export function AdminResultsView({ onReviewAttempt }: AdminResultsViewProps) {
             )}
           </tbody>
         </table>
+        <PaginationBar
+          currentPage={currentPage}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
+          isFetching={isFetching}
+          isPlaceholderData={isPlaceholderData}
+          itemLabel="result"
+          testId="results-pagination-bar"
+        />
       </div>
     </PageContainer>
   );

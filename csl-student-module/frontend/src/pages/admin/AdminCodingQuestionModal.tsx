@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { ModalPortal } from '../../components/admin/ModalPortal';
 import {
   type AdminQuestion,
   type AdminAssessment,
@@ -613,26 +614,11 @@ export function AdminCodingQuestionModal({
   };
 
   return (
-    <div
-      data-testid="coding-question-editor-modal"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.72)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'center',
-        zIndex: 1100,
-        padding: '18px',
-        boxSizing: 'border-box',
-        fontFamily: tokens.fontFamily,
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleAttemptClose();
-      }}
-    >
+    <ModalPortal isOpen={true} onClose={handleAttemptClose} padding="18px" backdropColor="rgba(15, 23, 42, 0.72)">
       <div
+        data-testid="coding-question-editor-modal"
+        role="dialog"
+        aria-modal="true"
         style={{
           width: '100%',
           maxWidth: '1240px',
@@ -1947,6 +1933,6 @@ export function AdminCodingQuestionModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalPortal>
   );
 }

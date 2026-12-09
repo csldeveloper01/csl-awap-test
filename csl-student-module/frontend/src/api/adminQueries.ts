@@ -75,11 +75,13 @@ export const adminKeys = {
   config: ['admin', 'config'] as const,
   users: ['admin', 'users'] as const,
   liveAttemptsRoot: ['admin', 'live-attempts'] as const,
-  liveAttemptsList: (filters: { state?: string; search?: string; coding_eval_status?: string }) =>
+  liveAttemptsList: (filters: { state?: string; search?: string; coding_eval_status?: string; page?: number; pageSize?: number }) =>
     ['admin', 'live-attempts', 'list', filters] as const,
   resultsRoot: ['admin', 'results'] as const,
+  resultsList: (filters: { search?: string; page?: number; pageSize?: number }) =>
+    ['admin', 'results', 'list', filters] as const,
   integrityEventsRoot: ['admin', 'integrity-events'] as const,
-  integrityEventsList: (filters: { eventType?: string; reviewFilter?: string; search?: string }) =>
+  integrityEventsList: (filters: { eventType?: string; reviewFilter?: string; search?: string; page?: number; pageSize?: number }) =>
     ['admin', 'integrity-events', 'list', filters] as const,
   sentinelSessionsRoot: ['admin', 'sentinel', 'sessions'] as const,
   sentinelSessionsList: (filters: Record<string, unknown>) =>

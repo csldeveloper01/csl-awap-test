@@ -541,4 +541,78 @@ html.dark textarea {
   }
 }
 
+/* Application-Level Modal Portal Animations (180ms subtle fade & scale) */
+@keyframes csl-modal-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes csl-modal-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes csl-modal-panel-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes csl-modal-panel-out {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.985) translateY(4px);
+  }
+}
+
+.csl-modal-backdrop-enter {
+  animation: csl-modal-backdrop-in 180ms ease-out both;
+}
+
+.csl-modal-backdrop-exit {
+  animation: csl-modal-backdrop-out 180ms ease-in both;
+}
+
+.csl-modal-panel-enter {
+  animation: csl-modal-panel-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.csl-modal-panel-exit {
+  animation: csl-modal-panel-out 180ms ease-in both;
+}
+
+/* Sidebar smooth width & label transitions */
+.csl-sidebar-aside {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), min-width 220ms cubic-bezier(0.22, 1, 0.36, 1), max-width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width, transform;
+}
+
+.csl-sidebar-nav-label {
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .csl-modal-backdrop-enter,
+  .csl-modal-backdrop-exit,
+  .csl-modal-panel-enter,
+  .csl-modal-panel-exit {
+    animation: none !important;
+  }
+
+  .csl-sidebar-aside,
+  .csl-sidebar-nav-label {
+    transition: none !important;
+  }
+}
+
 

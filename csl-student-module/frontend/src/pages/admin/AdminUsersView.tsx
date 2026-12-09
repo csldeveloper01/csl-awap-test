@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminKeys } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { PageContainer, SectionHeader, StatusBadge, EmptyState } from '../../components/ui';
+import { ModalPortal } from '../../components/admin/ModalPortal';
+import { TableSkeleton } from '../../components/admin/SkeletonLoaders';
 import {
   getAdminUsers,
   createAdminUser,
@@ -140,8 +142,8 @@ export function AdminUsersView() {
       {/* ─── USERS TABLE ────────────────────────────────────────────── */}
       <div className="csl-card" style={{ padding: 0, overflowX: 'auto' }}>
         {loading ? (
-          <div style={{ padding: '48px', textAlign: 'center', color: tokens.textMuted, fontWeight: 500 }}>
-            Loading administrators...
+          <div style={{ padding: '16px' }}>
+            <TableSkeleton rows={5} columns={6} />
           </div>
         ) : users.length === 0 ? (
           <div style={{ padding: '24px' }}>
@@ -226,20 +228,10 @@ export function AdminUsersView() {
       </div>
 
       {/* ─── CREATE SUPERUSER MODAL ─────────────────────────────────── */}
-      {showCreateModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={showCreateModal} onClose={() => setShowCreateModal(false)}>
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: tokens.surfaceCard,
               color: tokens.textPrimary,
@@ -342,8 +334,7 @@ export function AdminUsersView() {
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
     </PageContainer>
   );
 }

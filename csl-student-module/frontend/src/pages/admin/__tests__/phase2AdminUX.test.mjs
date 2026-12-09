@@ -55,3 +55,65 @@ test('Stage 4: CSLAdminPortalPage lazy-loads secondary admin views with Suspense
   assert.ok(portalSrc.includes('<Suspense'), 'Lazy views must be wrapped in Suspense');
   assert.ok(portalSrc.includes('csl-animate-enter'), 'Tab switch animation class must be wired');
 });
+
+test('Phase 2 Refinements: ModalPortal renders to document.body with animations and all admin modals use portal', () => {
+  const adminCompDir = path.resolve(adminDir, '..', '..', 'components', 'admin');
+  const modalPortalSrc = fs.readFileSync(path.join(adminCompDir, 'ModalPortal.tsx'), 'utf8');
+  assert.ok(modalPortalSrc.includes('createPortal('), 'ModalPortal must use createPortal');
+  assert.ok(modalPortalSrc.includes('document.body'), 'ModalPortal must portal into document.body');
+  assert.ok(modalPortalSrc.includes('backdropFilter'), 'ModalPortal must apply backdrop blur');
+  assert.ok(modalPortalSrc.includes('syncBodyScrollLock'), 'ModalPortal must manage ref-counted body scroll lock');
+  assert.ok(modalPortalSrc.includes('csl-modal-backdrop-enter'), 'ModalPortal must support open animation');
+  assert.ok(modalPortalSrc.includes('csl-modal-backdrop-exit'), 'ModalPortal must support close animation');
+
+  const accessibleModalSrc = fs.readFileSync(path.join(adminCompDir, 'AccessibleModal.tsx'), 'utf8');
+  assert.ok(accessibleModalSrc.includes('<ModalPortal'), 'AccessibleModal must render through ModalPortal');
+
+  const cssSrc = fs.readFileSync(cssPath, 'utf8');
+  assert.ok(cssSrc.includes('scale(0.985)'), 'Modal panel animation must use subtle 0.985->1 scale');
+  assert.ok(cssSrc.includes('.csl-modal-panel-exit'), 'Modal panel close animation class must exist');
+});
+
+test('Phase 2 Refinements: Sentinel, Live Sessions, Results, and Integrity Logs use PaginationBar and SkeletonLoaders', () => {
+  const paginationBarSrc = fs.readFileSync(path.join(uiDir, 'PaginationBar.tsx'), 'utf8');
+  assert.ok(paginationBarSrc.includes('Rows per page'), 'PaginationBar must expose page size selector');
+  assert.ok(
+    paginationBarSrc.includes('<option value={10}>10</option>') &&
+      paginationBarSrc.includes('<option value={25}>25</option>') &&
+      paginationBarSrc.includes('<option value={50}>50</option>'),
+    'PaginationBar must support 10, 25, 50 page sizes'
+  );
+
+  for (const file of [
+    'AdminSentinelView.tsx',
+    'AdminLiveAttemptsView.tsx',
+    'AdminResultsView.tsx',
+    'AdminIntegrityEventsView.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(adminDir, file), 'utf8');
+    assert.ok(src.includes('<PaginationBar'), `${file} must render PaginationBar`);
+    assert.ok(src.includes('keepPreviousData'), `${file} must use keepPreviousData to avoid flashing`);
+    assert.ok(
+      src.includes('TableRowSkeleton') || src.includes('FoldedCardSkeleton'),
+      `${file} must render a SkeletonLoader on initial load`
+    );
+  }
+
+  const sentinelSrc = fs.readFileSync(path.join(adminDir, 'AdminSentinelView.tsx'), 'utf8');
+  assert.ok(sentinelSrc.includes('sessionsPage'), 'Sentinel must track sessionsPage independently');
+  assert.ok(sentinelSrc.includes('incidentsPage'), 'Sentinel must track incidentsPage independently');
+});
+
+test('Phase 2 Refinements: Sidebar uses CSL logo assets, centered collapse toggle, and smooth transitions', () => {
+  const publicDir = path.resolve(adminDir, '..', '..', '..', 'public');
+  assert.ok(fs.existsSync(path.join(publicDir, 'CSL-TYPOGRAPHY.png')), 'CSL-TYPOGRAPHY.png must exist in public/');
+  assert.ok(fs.existsSync(path.join(publicDir, 'CSL -BOOK.png')), 'CSL -BOOK.png must exist in public/');
+
+  const portalSrc = fs.readFileSync(path.join(adminDir, 'CSLAdminPortalPage.tsx'), 'utf8');
+  assert.ok(portalSrc.includes('/CSL-TYPOGRAPHY.png'), 'Expanded sidebar must render CSL-TYPOGRAPHY.png');
+  assert.ok(portalSrc.includes('/CSL -BOOK.png'), 'Collapsed sidebar must render CSL -BOOK.png');
+  assert.ok(portalSrc.includes('sidebar-collapse-toggle'), 'Sidebar collapse toggle must have test id');
+  assert.ok(portalSrc.includes('csl-sidebar-aside'), 'Sidebar aside must use smooth transition class');
+  assert.ok(portalSrc.includes('csl-sidebar-nav-label'), 'Sidebar nav labels must use smooth transition class');
+});
+

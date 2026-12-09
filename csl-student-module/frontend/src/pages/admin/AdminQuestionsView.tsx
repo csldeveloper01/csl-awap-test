@@ -1,5 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ModalPortal } from '../../components/admin/ModalPortal';
+import { TableRowSkeleton } from '../../components/admin/SkeletonLoaders';
 import {
   adminKeys,
   patchQuestionInCaches,
@@ -1403,8 +1405,8 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={10} style={{ padding: '36px', textAlign: 'center', color: '#6B7280' }}>
-                  Loading questions from bank...
+                <td colSpan={10} style={{ padding: '12px 14px' }}>
+                  <TableRowSkeleton rows={6} columns={10} />
                 </td>
               </tr>
             ) : paginatedQuestions.length === 0 ? (
@@ -1845,20 +1847,7 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
       </div>
 
       {/* ─── BULK EDIT PROPERTIES MODAL ────────────────────────────── */}
-      {showBulkModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(11, 46, 111, 0.5)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            zIndex: 1000,
-            padding: '20px',
-          }}
-        >
+      <ModalPortal isOpen={showBulkModal} onClose={() => setShowBulkModal(false)} padding="20px" backdropColor="rgba(11, 46, 111, 0.5)">
           <div
             style={{
               maxWidth: '560px',
@@ -2081,24 +2070,10 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── PHASE 2.1 TWO-STEP CSV IMPORT MODAL ───────────────────────── */}
-      {showImportModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(11, 46, 111, 0.45)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            justifyContent: 'center',
-            alignItems: 'center',
-            zIndex: 100,
-            padding: '20px',
-          }}
-        >
+      <ModalPortal isOpen={showImportModal} onClose={() => setShowImportModal(false)} padding="20px" backdropColor="rgba(11, 46, 111, 0.45)">
           <div
             style={{
               maxWidth: importStep === 'MAP' ? '720px' : '560px',
@@ -2497,8 +2472,7 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
               </div>
             )}
           </div>
-        </div>
-      )}
+      </ModalPortal>
       
       {showCodingJsonModal && (
         <ImportCodingJsonModal
@@ -2512,18 +2486,8 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
       )}
 
       {/* ─── QUESTION PREVIEW MODAL (PHASE 2.1) ────────────────────── */}
-      {previewQuestion && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 110,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(previewQuestion)} onClose={() => setPreviewQuestion(null)}>
+        {previewQuestion && (
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -2701,22 +2665,11 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* ─── CREATE REUSABLE SECTION MODAL (PHASE 2.1) ───────────────── */}
-      {showCreateSectionModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 110,
-          }}
-        >
+      <ModalPortal isOpen={showCreateSectionModal} onClose={() => setShowCreateSectionModal(false)}>
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -2806,22 +2759,10 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── ASSIGN TO ASSESSMENT POOL MODAL (PHASE 2.1) ─────────────── */}
-      {showPoolAssignModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 110,
-          }}
-        >
+      <ModalPortal isOpen={showPoolAssignModal} onClose={() => setShowPoolAssignModal(false)}>
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -3079,8 +3020,7 @@ export function AdminQuestionsView({ initialAssessmentId }: AdminQuestionsViewPr
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
         </>
       )}
 

@@ -13,6 +13,8 @@ import {
 } from '../../api/adminQueries';
 import { formatApiError } from '../../utils/errorFormatter';
 import { OdometerCard } from '../../components/admin/OdometerCard';
+import { ModalPortal } from '../../components/admin/ModalPortal';
+import { CardGridSkeleton, TableSkeleton } from '../../components/admin/SkeletonLoaders';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { AsyncButton, PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, InformationPanel, useToast } from '../../components/ui';
 import { PlusIcon, AssessmentsIcon } from '../../components/common/Icons';
@@ -1453,19 +1455,8 @@ export function AdminAssessmentsView({
   };
 
   const renderInlineSectionModal = () => {
-    if (!showInlineSectionModal) return null;
     return (
-      <div
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(0,0,0,0.6)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 9999,
-        }}
-      >
+      <ModalPortal isOpen={showInlineSectionModal} onClose={() => setShowInlineSectionModal(false)} backdropColor="rgba(0,0,0,0.6)">
         <div
           style={{
             backgroundColor: '#FFFFFF',
@@ -1555,7 +1546,7 @@ export function AdminAssessmentsView({
             </div>
           </form>
         </div>
-      </div>
+      </ModalPortal>
     );
   };
 
@@ -1923,20 +1914,8 @@ export function AdminAssessmentsView({
   };
 
   const renderInlineDriveModal = () => {
-    if (!showInlineDriveModal) return null;
     return (
-      <div
-        style={{
-          position: 'fixed',
-          inset: 0,
-          backgroundColor: 'rgba(15, 23, 42, 0.55)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 1200,
-          padding: '16px',
-        }}
-      >
+      <ModalPortal isOpen={showInlineDriveModal} onClose={() => setShowInlineDriveModal(false)}>
         <div
           style={{
             backgroundColor: '#FFFFFF',
@@ -2101,7 +2080,7 @@ export function AdminAssessmentsView({
             </div>
           </form>
         </div>
-      </div>
+      </ModalPortal>
     );
   };
 
@@ -3704,19 +3683,7 @@ export function AdminAssessmentsView({
 
       {/* ─── ASSESSMENTS DISPLAY: GRID OR LIST ────────────────────────── */}
       {loading ? (
-        <div
-          style={{
-            padding: '48px',
-            textAlign: 'center',
-            color: tokens.textSecondary,
-            backgroundColor: tokens.surfaceCard,
-            border: `1px solid ${tokens.border}`,
-            borderRadius: '10px',
-            fontWeight: 500,
-          }}
-        >
-          Loading assessments...
-        </div>
+        <CardGridSkeleton count={6} />
       ) : displayedAssessments.length === 0 ? (
         <EmptyState
           title="No Assessments Found"
@@ -4018,8 +3985,8 @@ export function AdminAssessmentsView({
       ) : (
       <div style={{ backgroundColor: tokens.surfaceCard, borderRadius: '10px', border: `1px solid ${tokens.border}`, overflowX: 'auto', boxShadow: tokens.cardShadow }}>
         {loading ? (
-          <div style={{ padding: '48px', textAlign: 'center', color: tokens.textSecondary, fontWeight: 500 }}>
-            Loading assessments...
+          <div style={{ padding: '16px' }}>
+            <TableSkeleton rows={6} columns={7} />
           </div>
         ) : displayedAssessments.length === 0 ? (
           <EmptyState
@@ -4338,18 +4305,7 @@ export function AdminAssessmentsView({
       )}
 
       {/* ─── CREATE ASSESSMENT MODAL ─────────────────────────────────── */}
-      {showCreateModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={showCreateModal} onClose={() => setShowCreateModal(false)}>
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -4877,22 +4833,10 @@ export function AdminAssessmentsView({
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── EDIT ASSESSMENT MODAL ───────────────────────────────────── */}
-      {showEditModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={showEditModal} onClose={() => setShowEditModal(false)}>
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -5428,27 +5372,15 @@ export function AdminAssessmentsView({
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── INLINE CREATE SECTION & DRIVE MODALS ──────────────────────────────── */}
       {renderInlineSectionModal()}
       {renderInlineDriveModal()}
 
       {/* ─── CLOSE ASSESSMENT CONFIRMATION MODAL ─────────────────────── */}
-      {showCloseModal && selectedAssessment && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(showCloseModal && selectedAssessment)} onClose={() => setShowCloseModal(false)}>
+        {selectedAssessment && (
           <div
             style={{
               backgroundColor: tokens.surfaceCard,
@@ -5513,26 +5445,11 @@ export function AdminAssessmentsView({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* ─── ASSESSMENT DETAIL & AUDIT MODAL ─────────────────────────── */}
-      {showDetailModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 100,
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) handleCloseDetail();
-          }}
-        >
+      <ModalPortal isOpen={showDetailModal} onClose={handleCloseDetail}>
           <div
             style={{
               backgroundColor: tokens.surfaceCard,
@@ -6857,18 +6774,8 @@ export function AdminAssessmentsView({
                 })()}
 
                 {/* ─── QUESTION PREVIEW MODAL (PHASE 2.1) ────────────────────── */}
-      {previewQuestion && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 110,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(previewQuestion)} onClose={() => setPreviewQuestion(null)}>
+        {previewQuestion && (
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -6970,22 +6877,11 @@ export function AdminAssessmentsView({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* ─── LINK REUSABLE QUESTION POOL MODAL (PHASE 2.1) ─────────────── */}
-      {showLinkPoolModal && assessmentDetail && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 110,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(showLinkPoolModal && assessmentDetail)} onClose={() => setShowLinkPoolModal(false)}>
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -7226,22 +7122,11 @@ export function AdminAssessmentsView({
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── ADD QUESTIONS FROM BANK MODAL (PHASE 2.1) ───────────────── */}
-      {showAddQuestionsModal && targetSectionForAdd && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 110,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(showAddQuestionsModal && targetSectionForAdd)} onClose={() => setShowAddQuestionsModal(false)}>
+        {targetSectionForAdd && (
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -7368,22 +7253,12 @@ export function AdminAssessmentsView({
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* ─── REPLACE QUESTION MODAL (PHASE 2.1) ───────────────────────── */}
-      {showReplaceQuestionModal && replacingQuestion && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 110,
-          }}
-        >
+      <ModalPortal isOpen={Boolean(showReplaceQuestionModal && replacingQuestion)} onClose={() => setShowReplaceQuestionModal(false)}>
+        {replacingQuestion && (
           <div
             style={{
               backgroundColor: '#FFFFFF',
@@ -7450,8 +7325,8 @@ export function AdminAssessmentsView({
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* 3. AUDIT TRAIL TAB */}
                 {detailTab === 'candidates' && (() => {
@@ -7684,8 +7559,7 @@ export function AdminAssessmentsView({
               </button>
             </div>
           </div>
-        </div>
-      )}
+      </ModalPortal>
     </PageContainer>
   );
 }

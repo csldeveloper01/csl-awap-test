@@ -1589,6 +1589,19 @@ export async function getAdminLiveAttempts(params?: {
   return res.data;
 }
 
+export async function getAdminLiveAttemptsPaginated(params: {
+  state?: string;
+  search?: string;
+  assessment_id?: string;
+  college_id?: string | number;
+  coding_eval_status?: string;
+  page: number;
+  page_size: number;
+}): Promise<PaginatedResponse<AdminLiveAttempt>> {
+  const res = await adminApi.get<PaginatedResponse<AdminLiveAttempt>>('/attempts/live/', { params });
+  return res.data;
+}
+
 export async function getAdminAttemptReview(attemptId: string): Promise<AdminAttemptReview> {
   const res = await adminApi.get<AdminAttemptReview>(`/attempts/${attemptId}/review/`);
   return res.data;
@@ -1654,6 +1667,17 @@ export async function getAdminResults(params?: {
   return res.data;
 }
 
+export async function getAdminResultsPaginated(params: {
+  search?: string;
+  assessment_id?: string;
+  college_id?: string | number;
+  page: number;
+  page_size: number;
+}): Promise<PaginatedResponse<AdminResult>> {
+  const res = await adminApi.get<PaginatedResponse<AdminResult>>('/results/', { params });
+  return res.data;
+}
+
 export async function getAdminIntegrityEvents(params?: {
   event_type?: string;
   is_reviewed?: boolean | string;
@@ -1663,6 +1687,20 @@ export async function getAdminIntegrityEvents(params?: {
   search?: string;
 }): Promise<AdminIntegrityEvent[]> {
   const res = await adminApi.get<AdminIntegrityEvent[]>('/integrity-events/', { params });
+  return res.data;
+}
+
+export async function getAdminIntegrityEventsPaginated(params: {
+  event_type?: string;
+  is_reviewed?: boolean | string;
+  attempt_id?: string;
+  assessment_id?: string;
+  college_id?: string | number;
+  search?: string;
+  page: number;
+  page_size: number;
+}): Promise<PaginatedResponse<AdminIntegrityEvent>> {
+  const res = await adminApi.get<PaginatedResponse<AdminIntegrityEvent>>('/integrity-events/', { params });
   return res.data;
 }
 
@@ -2429,6 +2467,20 @@ export async function getAdminProctoringSessions(params?: {
   return res.data;
 }
 
+export async function getAdminProctoringSessionsPaginated(params: {
+  assessment_id?: string;
+  status?: string;
+  review_status?: string;
+  risk_level?: string;
+  flagged?: boolean;
+  search?: string;
+  page: number;
+  page_size: number;
+}): Promise<PaginatedResponse<AdminProctoringSessionSummary>> {
+  const res = await adminApi.get<PaginatedResponse<AdminProctoringSessionSummary>>('/proctoring/sessions/', { params });
+  return res.data;
+}
+
 export async function getAdminProctoringSessionDetail(sessionId: string): Promise<AdminProctoringSessionDetail> {
   const res = await adminApi.get<AdminProctoringSessionDetail>(`/proctoring/sessions/${sessionId}/`);
   return res.data;
@@ -2485,6 +2537,21 @@ export async function getAdminProctoringIncidents(params?: {
   review_status?: string;
   auto_submitted_only?: boolean;
 }): Promise<{ incidents: AdminProctoringIncidentItem[]; count: number }> {
+  const res = await adminApi.get('/proctoring/incidents/', { params });
+  return res.data;
+}
+
+export async function getAdminProctoringIncidentsPaginated(params: {
+  search?: string;
+  assessment_id?: string;
+  attempt_id?: string;
+  event_type?: string;
+  severity?: string;
+  review_status?: string;
+  auto_submitted_only?: boolean;
+  page: number;
+  page_size: number;
+}): Promise<PaginatedResponse<AdminProctoringIncidentItem> & { incidents?: AdminProctoringIncidentItem[] }> {
   const res = await adminApi.get('/proctoring/incidents/', { params });
   return res.data;
 }

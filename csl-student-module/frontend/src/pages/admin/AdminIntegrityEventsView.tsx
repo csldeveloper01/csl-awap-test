@@ -1,15 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminKeys, useDebouncedValue } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
-import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState } from '../../components/ui';
+import { TableRowSkeleton } from '../../components/admin/SkeletonLoaders';
+import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, PaginationBar, useToast } from '../../components/ui';
+import { ModalPortal } from '../../components/admin/ModalPortal';
 import {
-  getAdminIntegrityEvents,
+  getAdminIntegrityEventsPaginated,
   reviewAdminIntegrityEvent,
   deleteAdminIntegrityEvent,
   bulkDeleteAdminIntegrityEvents,
   type AdminIntegrityEvent,
+  type PaginatedResponse,
 } from '../../api/admin';
 
 interface AdminIntegrityEventsViewProps {
@@ -18,15 +21,27 @@ interface AdminIntegrityEventsViewProps {
 
 export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEventsViewProps) {
   const { tokens } = useAdminTheme();
+  const { showToast } = useToast();
   const queryClient = useQueryClient();
   const [eventTypeFilter, setEventTypeFilter] = useState('');
   const [reviewFilter, setReviewFilter] = useState<'ALL' | 'UNREVIEWED' | 'REVIEWED'>('ALL');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search.trim(), 250);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
-  // Bulk and Selection state
+  // Bulk and Selection state (scoped cleanly to current page/filter to prevent stale cross-page deletions)
   const [selectedEventIds, setSelectedEventIds] = useState<number[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  useEffect(() => {
+    setPage(1);
+    setSelectedEventIds([]);
+  }, [debouncedSearch, eventTypeFilter, reviewFilter]);
+
+  useEffect(() => {
+    setSelectedEventIds([]);
+  }, [page, pageSize]);
 
   // Review Modal state
   const [selectedEvent, setSelectedEvent] = useState<AdminIntegrityEvent | null>(null);
@@ -37,21 +52,37 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
   const isReviewedParam =
     reviewFilter === 'UNREVIEWED' ? false : reviewFilter === 'REVIEWED' ? true : undefined;
 
-  const { data: events = [], isLoading: loading, refetch } = useQuery<AdminIntegrityEvent[]>({
+  const {
+    data: eventsPage,
+    isLoading: loading,
+    isFetching,
+    isPlaceholderData,
+    isError,
+    refetch,
+  } = useQuery<PaginatedResponse<AdminIntegrityEvent>>({
     queryKey: adminKeys.integrityEventsList({
       eventType: eventTypeFilter || undefined,
       reviewFilter,
       search: debouncedSearch || undefined,
+      page,
+      pageSize,
     }),
     queryFn: () =>
-      getAdminIntegrityEvents({
+      getAdminIntegrityEventsPaginated({
         event_type: eventTypeFilter || undefined,
         is_reviewed: isReviewedParam,
         search: debouncedSearch || undefined,
+        page,
+        page_size: pageSize,
       }),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
+
+  const events = eventsPage?.results ?? [];
+  const totalCount = eventsPage?.count ?? events.length;
+  const totalPages = Math.max(1, eventsPage?.num_pages ?? 1);
+  const currentPage = eventsPage?.current_page ?? page;
 
   const loadEvents = async () => {
     await refetch();
@@ -75,17 +106,11 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
         modalReviewNotes
       );
 
-      // Patch cached event queries in-place without refetches
-      queryClient.setQueriesData<AdminIntegrityEvent[]>(
-        { queryKey: adminKeys.integrityEventsRoot },
-        (prev) =>
-          Array.isArray(prev)
-            ? prev.map((ev) => (ev.id === selectedEvent.id ? { ...ev, ...res.event } : ev))
-            : prev
-      );
+      void queryClient.invalidateQueries({ queryKey: adminKeys.integrityEventsRoot });
       setSelectedEvent(null);
+      showToast({ type: 'success', title: 'Review Updated', message: res.message || 'Integrity event review saved.' });
     } catch {
-      alert('Failed to update integrity event review status.');
+      showToast({ type: 'error', title: 'Update Failed', message: 'Failed to update integrity event review status.' });
     } finally {
       setSavingReview(false);
     }
@@ -113,35 +138,29 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
 
     try {
       await deleteAdminIntegrityEvent(ev.id);
-      queryClient.setQueriesData<AdminIntegrityEvent[]>(
-        { queryKey: adminKeys.integrityEventsRoot },
-        (prev) => (Array.isArray(prev) ? prev.filter((item) => item.id !== ev.id) : prev)
-      );
+      void queryClient.invalidateQueries({ queryKey: adminKeys.integrityEventsRoot });
       setSelectedEventIds((prev) => prev.filter((id) => id !== ev.id));
+      showToast({ type: 'success', title: 'Event Deleted', message: 'Integrity audit log removed.' });
     } catch {
-      alert('Failed to delete integrity event record.');
+      showToast({ type: 'error', title: 'Delete Failed', message: 'Failed to delete integrity event record.' });
     }
   };
 
   const handleBulkDeleteEvents = async () => {
     if (selectedEventIds.length === 0) return;
     const confirmed = window.confirm(
-      `Are you sure you want to permanently delete ${selectedEventIds.length} selected integrity log record(s)?`
+      `Are you sure you want to permanently delete ${selectedEventIds.length} selected integrity log record(s) from the current page?`
     );
     if (!confirmed) return;
 
     try {
       setBulkDeleting(true);
-      const idsToDelete = new Set(selectedEventIds);
       const res = await bulkDeleteAdminIntegrityEvents(selectedEventIds);
-      alert(res.message);
+      showToast({ type: 'success', title: 'Bulk Delete Complete', message: res.message });
       setSelectedEventIds([]);
-      queryClient.setQueriesData<AdminIntegrityEvent[]>(
-        { queryKey: adminKeys.integrityEventsRoot },
-        (prev) => (Array.isArray(prev) ? prev.filter((item) => !idsToDelete.has(item.id)) : prev)
-      );
+      void queryClient.invalidateQueries({ queryKey: adminKeys.integrityEventsRoot });
     } catch {
-      alert('Failed to delete selected integrity audit events.');
+      showToast({ type: 'error', title: 'Bulk Delete Failed', message: 'Failed to delete selected integrity audit events.' });
     } finally {
       setBulkDeleting(false);
     }
@@ -394,8 +413,22 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={7} style={{ padding: '48px', textAlign: 'center', color: tokens.textMuted }}>
-                  Loading integrity audit trail...
+                <td colSpan={7} style={{ padding: '12px 16px' }}>
+                  <TableRowSkeleton columns={7} rows={6} />
+                </td>
+              </tr>
+            ) : isError ? (
+              <tr>
+                <td colSpan={7} style={{ padding: '24px' }}>
+                  <EmptyState
+                    title="Failed to load integrity events"
+                    description="Unable to fetch proctoring & integrity audit logs. Please retry."
+                    action={
+                      <button type="button" onClick={() => void refetch()} className="csl-btn-primary">
+                        Retry
+                      </button>
+                    }
+                  />
                 </td>
               </tr>
             ) : events.length === 0 ? (
@@ -557,25 +590,29 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
             )}
           </tbody>
         </table>
+        <PaginationBar
+          currentPage={currentPage}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
+          isFetching={isFetching}
+          isPlaceholderData={isPlaceholderData}
+          itemLabel="event"
+          testId="integrity-pagination-bar"
+        />
       </div>
 
       {/* Review Action Modal */}
-      {selectedEvent && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            backdropFilter: 'blur(4px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '20px',
-            boxSizing: 'border-box',
-          }}
-        >
+      <ModalPortal isOpen={Boolean(selectedEvent)} onClose={() => setSelectedEvent(null)} padding="20px">
+        {selectedEvent && (
           <div
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: tokens.surfaceCard,
               color: tokens.textPrimary,
@@ -689,8 +726,8 @@ export function AdminIntegrityEventsView({ onReviewAttempt }: AdminIntegrityEven
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
     </PageContainer>
   );
 }

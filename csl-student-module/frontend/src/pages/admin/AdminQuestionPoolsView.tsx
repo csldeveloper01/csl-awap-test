@@ -1,5 +1,7 @@
 import { useState, useMemo } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ModalPortal } from '../../components/admin/ModalPortal';
+import { CardGridSkeleton } from '../../components/admin/SkeletonLoaders';
 import {
   adminKeys,
   patchPoolInCaches,
@@ -972,9 +974,7 @@ export function AdminQuestionPoolsView({
 
       {/* Pools Grid / List */}
       {loading ? (
-        <div style={{ padding: '48px', textAlign: 'center', color: tokens.textSecondary, fontWeight: 600 }}>
-          Loading Question Pools...
-        </div>
+        <CardGridSkeleton count={6} />
       ) : pools.length === 0 ? (
         <div
           style={{
@@ -1321,25 +1321,16 @@ export function AdminQuestionPoolsView({
       )}
 
       {/* ─── CREATE / EDIT POOL MODAL (REQUIRED QUESTION TYPE) ───────── */}
-      {showFormModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.6)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '16px',
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !submittingForm) setShowFormModal(false);
-          }}
-        >
+      <ModalPortal
+        isOpen={showFormModal}
+        onClose={() => { if (!submittingForm) setShowFormModal(false); }}
+        closeOnBackdropClick={!submittingForm}
+        backdropColor="rgba(15, 23, 42, 0.6)"
+      >
           <div
             data-testid="pool-form-modal"
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: tokens.surfaceCard,
               color: tokens.textPrimary,
@@ -1568,26 +1559,19 @@ export function AdminQuestionPoolsView({
               </div>
             </form>
           </div>
-        </div>
-      )}
+      </ModalPortal>
 
       {/* ─── MANAGE POOL MODAL ─────────────────────────────────────────── */}
-      {managingPool && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.65)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '16px',
-          }}
-        >
+      <ModalPortal
+        isOpen={Boolean(managingPool)}
+        onClose={() => setManagingPool(null)}
+        backdropColor="rgba(15, 23, 42, 0.65)"
+      >
+        {managingPool && (
           <div
             data-testid="manage-pool-modal"
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: tokens.surfaceCard,
               color: tokens.textPrimary,
@@ -2192,25 +2176,20 @@ export function AdminQuestionPoolsView({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* ─── ADD COMPATIBLE QUESTIONS FROM BANK PICKER MODAL ────────── */}
-      {showAddQuestionsModal && managingPool && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.65)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1100,
-            padding: '16px',
-          }}
-        >
+      <ModalPortal
+        isOpen={Boolean(showAddQuestionsModal && managingPool)}
+        onClose={() => setShowAddQuestionsModal(false)}
+        backdropColor="rgba(15, 23, 42, 0.65)"
+      >
+        {managingPool && (
           <div
             data-testid="add-from-bank-modal"
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: tokens.surfaceCard,
               color: tokens.textPrimary,
@@ -2447,8 +2426,8 @@ export function AdminQuestionPoolsView({
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ModalPortal>
 
       {/* Pool-Scoped MCQ / Coding Editors */}
       {showPoolQuestionModal && poolQuestionType === 'CODING' && (
@@ -2518,21 +2497,15 @@ export function AdminQuestionPoolsView({
       )}
 
       {/* Pool-Scoped MCQ CSV Import Modal */}
-      {showPoolCsvModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.6)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1200,
-            padding: '16px',
-          }}
-        >
+      <ModalPortal
+        isOpen={showPoolCsvModal}
+        onClose={() => setShowPoolCsvModal(false)}
+        backdropColor="rgba(15, 23, 42, 0.6)"
+      >
           <div
             data-testid="pool-csv-import-modal"
+            role="dialog"
+            aria-modal="true"
             style={{
               backgroundColor: tokens.surfaceCard,
               color: tokens.textPrimary,
@@ -2866,8 +2839,7 @@ export function AdminQuestionPoolsView({
               </div>
             )}
           </div>
-        </div>
-      )}
+      </ModalPortal>
     </PageContainer>
   );
 }

@@ -1,13 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminKeys, useDebouncedValue } from '../../api/adminQueries';
 import { useAdminTheme } from '../../utils/adminTheme';
 import { OdometerCard } from '../../components/admin/OdometerCard';
-import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, ProgressBar } from '../../components/ui';
+import { FoldedCardSkeleton } from '../../components/admin/SkeletonLoaders';
+import { PageContainer, SectionHeader, StatusBadge, SearchToolbar, EmptyState, ProgressBar, PaginationBar, useToast } from '../../components/ui';
 import {
-  getAdminLiveAttempts,
+  getAdminLiveAttemptsPaginated,
   deleteAdminAttempt,
   type AdminLiveAttempt,
+  type PaginatedResponse,
 } from '../../api/admin';
 
 interface AdminLiveAttemptsViewProps {
@@ -16,40 +18,65 @@ interface AdminLiveAttemptsViewProps {
 
 export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsViewProps) {
   const { tokens } = useAdminTheme();
+  const { showToast } = useToast();
   const queryClient = useQueryClient();
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search.trim(), 250);
   const [stateFilter, setStateFilter] = useState('');
   const [evalFilter, setEvalFilter] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
 
-  const { data: attempts = [], isLoading: loading, refetch } = useQuery<AdminLiveAttempt[]>({
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, stateFilter, evalFilter]);
+
+  const {
+    data: attemptsPage,
+    isLoading: loading,
+    isFetching,
+    isPlaceholderData,
+    isError,
+    refetch,
+  } = useQuery<PaginatedResponse<AdminLiveAttempt>>({
     queryKey: adminKeys.liveAttemptsList({
       state: stateFilter || undefined,
       search: debouncedSearch || undefined,
       coding_eval_status: evalFilter || undefined,
+      page,
+      pageSize,
     }),
     queryFn: () =>
-      getAdminLiveAttempts({
+      getAdminLiveAttemptsPaginated({
         state: stateFilter || undefined,
         search: debouncedSearch || undefined,
         coding_eval_status: evalFilter || undefined,
+        page,
+        page_size: pageSize,
       }),
     placeholderData: keepPreviousData,
     staleTime: 8_000,
     refetchInterval: autoRefresh ? 10_000 : false,
   });
 
+  const attempts = attemptsPage?.results ?? [];
+  const totalCount = attemptsPage?.count ?? attempts.length;
+  const totalPages = Math.max(1, attemptsPage?.num_pages ?? 1);
+  const currentPage = attemptsPage?.current_page ?? page;
+
   const loadAttempts = async () => {
     await refetch();
   };
 
   const handleToggleSelectAllAttempts = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const pageIds = attempts.map((a) => a.id);
     if (e.target.checked) {
-      setSelectedAttemptIds(attempts.map((a) => a.id));
+      setSelectedAttemptIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     } else {
-      setSelectedAttemptIds([]);
+      const pageSet = new Set(pageIds);
+      setSelectedAttemptIds((prev) => prev.filter((id) => !pageSet.has(id)));
     }
   };
 
@@ -67,13 +94,11 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
 
     try {
       await deleteAdminAttempt(att.id);
-      queryClient.setQueriesData<AdminLiveAttempt[]>(
-        { queryKey: adminKeys.liveAttemptsRoot },
-        (prev) => (Array.isArray(prev) ? prev.filter((item) => item.id !== att.id) : prev)
-      );
+      void queryClient.invalidateQueries({ queryKey: adminKeys.liveAttemptsRoot });
       setSelectedAttemptIds((prev) => prev.filter((id) => id !== att.id));
+      showToast({ type: 'success', title: 'Attempt Deleted', message: `Removed attempt for ${att.candidate_name}.` });
     } catch {
-      alert('Failed to delete attempt.');
+      showToast({ type: 'error', title: 'Delete Failed', message: 'Failed to delete attempt.' });
     }
   };
 
@@ -252,8 +277,13 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
             <div>
               <input
                 type="checkbox"
-                checked={attempts.length > 0 && selectedAttemptIds.length === attempts.length}
+                checked={attempts.length > 0 && attempts.every((a) => selectedAttemptIds.includes(a.id))}
+                ref={(el) => {
+                  const pageSelected = attempts.filter((a) => selectedAttemptIds.includes(a.id)).length;
+                  if (el) el.indeterminate = pageSelected > 0 && pageSelected < attempts.length;
+                }}
                 onChange={handleToggleSelectAllAttempts}
+                title="Select all sessions on this page"
                 style={{ cursor: 'pointer', width: '15px', height: '15px', accentColor: tokens.cslBlue }}
               />
             </div>
@@ -267,8 +297,23 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
           </div>
 
           {loading ? (
-            <div style={{ padding: '48px', textAlign: 'center', color: tokens.textMuted, fontWeight: 500 }}>
-              Loading candidate attempts...
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', padding: '16px' }}>
+              <FoldedCardSkeleton />
+              <FoldedCardSkeleton />
+              <FoldedCardSkeleton />
+              <FoldedCardSkeleton />
+            </div>
+          ) : isError ? (
+            <div style={{ padding: '24px' }}>
+              <EmptyState
+                title="Failed to load live sessions"
+                description="Unable to fetch live session telemetry. Please retry."
+                action={
+                  <button type="button" onClick={() => void refetch()} className="csl-btn-primary">
+                    Retry
+                  </button>
+                }
+              />
             </div>
           ) : attempts.length === 0 ? (
             <div style={{ padding: '24px' }}>
@@ -436,6 +481,21 @@ export function AdminLiveAttemptsView({ onReviewAttempt }: AdminLiveAttemptsView
             </div>
           )}
         </div>
+        <PaginationBar
+          currentPage={currentPage}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
+          isFetching={isFetching}
+          isPlaceholderData={isPlaceholderData}
+          itemLabel="session"
+          testId="live-attempts-pagination-bar"
+        />
       </div>
     </PageContainer>
   );
