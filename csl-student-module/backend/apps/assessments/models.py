@@ -533,6 +533,7 @@ class Assessment(models.Model):
 
     # Independent configuration parameters
     duration_minutes = models.PositiveIntegerField(default=60, help_text="Duration in minutes per attempt")
+    question_marks = models.JSONField(default=dict, blank=True, help_text="Assessment-specific per-question marks map {question_id: marks}")
     total_marks = models.PositiveIntegerField(default=50, help_text="Total marks obtainable")
     aptitude_count = models.PositiveIntegerField(default=25, help_text="Number of aptitude questions to sample")
     coding_count = models.PositiveIntegerField(default=25, help_text="Number of coding questions to sample")

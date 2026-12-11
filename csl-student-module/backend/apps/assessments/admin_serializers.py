@@ -280,6 +280,7 @@ class AdminAssessmentListSerializer(serializers.ModelSerializer):
             "results_released_at",
             "duration_minutes",
             "total_marks",
+            "question_marks",
             "aptitude_count",
             "coding_count",
             "max_attempts",
@@ -580,6 +581,7 @@ class AdminAssessmentCreateUpdateSerializer(serializers.ModelSerializer):
             "pdf_file",
             "duration_minutes",
             "total_marks",
+            "question_marks",
             "aptitude_count",
             "coding_count",
             "max_attempts",
@@ -636,8 +638,20 @@ class AdminAssessmentCreateUpdateSerializer(serializers.ModelSerializer):
         if max_attempts < 1:
             errors["max_attempts"] = "Max attempts must be at least 1."
 
+        question_marks = data.get("question_marks")
+        if question_marks is not None:
+            if not isinstance(question_marks, dict):
+                errors["question_marks"] = "question_marks must be a JSON object mapping question IDs to marks."
+            else:
+                for q_id, mark_val in question_marks.items():
+                    if isinstance(mark_val, bool) or not isinstance(mark_val, (int, float)) or mark_val <= 0:
+                        errors["question_marks"] = f"Marks for question '{q_id}' must be a number greater than zero."
+                        break
+
         # PDF Assessment Mode validation
         if delivery_mode == Assessment.DeliveryMode.PDF_CODING:
+            if total is None or total <= 0:
+                errors["total_marks"] = "Total marks must be greater than zero for PDF assessments."
             from django.conf import settings
             from .pdf_utils import validate_pdf_file
 

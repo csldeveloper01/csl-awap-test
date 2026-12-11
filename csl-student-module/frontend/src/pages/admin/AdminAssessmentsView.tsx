@@ -330,10 +330,32 @@ export function AdminAssessmentsView({
   const [createDeliveryMode, setCreateDeliveryMode] = useState<'MCQ' | 'CODING' | 'PDF_CODING'>('MCQ');
   const [createUseCustomCode, setCreateUseCustomCode] = useState(false);
   const [createPdfFile, setCreatePdfFile] = useState<File | null>(null);
+  const [createPdfTotalMarks, setCreatePdfTotalMarks] = useState<number>(100);
+  const [showWizardCancelModal, setShowWizardCancelModal] = useState<boolean>(false);
+
+  const wizardFilteredPools = useMemo(() => {
+    if (createDeliveryMode === 'CODING') {
+      return availableQuestionPools.filter((p) => p.question_type === 'CODING');
+    }
+    if (createDeliveryMode === 'MCQ') {
+      return availableQuestionPools.filter((p) => p.question_type === 'MCQ');
+    }
+    return availableQuestionPools;
+  }, [availableQuestionPools, createDeliveryMode]);
+
+  useEffect(() => {
+    const allowedIds = new Set(wizardFilteredPools.map((p) => p.id));
+    setCreateForm((prev) => {
+      const filtered = prev.selected_pool_ids.filter((id) => allowedIds.has(id));
+      if (filtered.length === prev.selected_pool_ids.length) return prev;
+      return { ...prev, selected_pool_ids: filtered };
+    });
+  }, [wizardFilteredPools]);
 
   const [editDeliveryMode, setEditDeliveryMode] = useState<'MCQ' | 'CODING' | 'PDF_CODING'>('MCQ');
   const [editPdfFile, setEditPdfFile] = useState<File | null>(null);
   const [editPdfFilename, setEditPdfFilename] = useState<string | null>(null);
+  const [editPdfTotalMarks, setEditPdfTotalMarks] = useState<number>(100);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const handleDownloadPdf = async (assessmentId: string, filename?: string) => {
@@ -1024,6 +1046,8 @@ export function AdminAssessmentsView({
     setCreateError('');
     setCreateDeliveryMode('MCQ');
     setCreatePdfFile(null);
+    setCreatePdfTotalMarks(100);
+    setShowWizardCancelModal(false);
     setCreateForm({
       code: '',
       title: '',
@@ -1078,6 +1102,11 @@ export function AdminAssessmentsView({
         setWizardStep(1);
         return;
       }
+      if (!Number.isFinite(createPdfTotalMarks) || createPdfTotalMarks <= 0) {
+        setCreateError('Total marks must be greater than 0 for PDF assessments.');
+        setWizardStep(1);
+        return;
+      }
     } else {
       if (createSections.length === 0) {
         setCreateError('Please configure at least one section for this assessment.');
@@ -1090,7 +1119,7 @@ export function AdminAssessmentsView({
       ? 0
       : createSections.reduce((sum, s) => sum + Number(s.question_count || 0), 0);
     const totalMarks = createDeliveryMode === 'PDF_CODING'
-      ? 100
+      ? Number(createPdfTotalMarks)
       : createSections.reduce(
           (sum, s) => sum + Number(s.question_count || 0) * Number(s.marks_per_question || 1),
           0
@@ -1249,6 +1278,7 @@ export function AdminAssessmentsView({
     setEditDeliveryMode(assessment.delivery_mode || 'MCQ');
     setEditPdfFile(null);
     setEditPdfFilename(assessment.pdf_filename || null);
+    setEditPdfTotalMarks(assessment.total_marks && assessment.total_marks > 0 ? assessment.total_marks : 100);
     setEditForm({
       id: assessment.id,
       code: assessment.code,
@@ -1324,6 +1354,10 @@ export function AdminAssessmentsView({
         setEditError('A valid PDF question paper is required for PDF Assessment Mode.');
         return;
       }
+      if (!Number.isFinite(editPdfTotalMarks) || editPdfTotalMarks <= 0) {
+        setEditError('Total marks must be greater than 0 for PDF assessments.');
+        return;
+      }
     } else {
       if (editSections.length === 0) {
         setEditError('Assessment must include at least 1 section.');
@@ -1335,7 +1369,7 @@ export function AdminAssessmentsView({
       ? 0
       : editSections.reduce((sum, s) => sum + Number(s.question_count || 0), 0);
     const totalMarks = editDeliveryMode === 'PDF_CODING'
-      ? 100
+      ? Number(editPdfTotalMarks)
       : editSections.reduce(
           (sum, s) => sum + Number(s.question_count || 0) * Number(s.marks_per_question || 1),
           0
@@ -2113,7 +2147,7 @@ export function AdminAssessmentsView({
       ? 0
       : createSections.reduce((sum, s) => sum + Number(s.question_count || 0), 0);
     const totalWizardMarks = createDeliveryMode === 'PDF_CODING'
-      ? 100
+      ? Number(createPdfTotalMarks || 0)
       : createSections.reduce(
           (sum, s) => sum + Number(s.question_count || 0) * Number(s.marks_per_question || 1),
           0
@@ -2327,6 +2361,18 @@ export function AdminAssessmentsView({
                 <span style={{ fontSize: '11px', color: '#64748B', display: 'block', marginTop: '4px' }}>
                   Candidates will view this PDF document during their examination round.
                 </span>
+                <div style={{ marginTop: '12px' }}>
+                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, color: '#1E40AF', marginBottom: '6px' }}>
+                    Total Assessment Marks *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={createPdfTotalMarks}
+                    onChange={(e) => setCreatePdfTotalMarks(Number(e.target.value))}
+                    style={{ width: '180px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #93C5FD', fontSize: '14px', backgroundColor: '#FFFFFF' }}
+                  />
+                </div>
               </div>
             )}
 
@@ -2537,7 +2583,23 @@ export function AdminAssessmentsView({
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', alignItems: 'center' }}>
+              <button
+                type="button"
+                onClick={() => setShowWizardCancelModal(true)}
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  color: '#475569',
+                  padding: '12px 22px',
+                  borderRadius: '10px',
+                  border: '1px solid #CBD5E1',
+                  fontSize: '14px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -2736,11 +2798,11 @@ export function AdminAssessmentsView({
                   <span style={{ fontSize: '12px', color: '#64748B', display: 'block', marginBottom: '12px' }}>
                     Select existing independent question pools to source questions for this assessment. Author or edit questions in the Question Bank or Question Pools sections.
                   </span>
-                  {availableQuestionPools.length === 0 ? (
-                    <div style={{ fontSize: '12px', color: '#94A3B8' }}>No independent question pools found. Questions will be sampled from the central bank.</div>
+                  {wizardFilteredPools.length === 0 ? (
+                    <div style={{ fontSize: '12px', color: '#94A3B8' }}>No {createDeliveryMode === 'CODING' ? 'coding' : createDeliveryMode === 'MCQ' ? 'MCQ' : ''} question pools found. Questions will be sampled from the central bank.</div>
                   ) : (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', maxHeight: '140px', overflowY: 'auto' }}>
-                      {availableQuestionPools.map((pool) => {
+                      {wizardFilteredPools.map((pool) => {
                         const isChecked = createForm.selected_pool_ids.includes(pool.id);
                         return (
                           <label key={pool.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 10px', borderRadius: '6px', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', fontSize: '12px', cursor: 'pointer' }}>
@@ -2924,9 +2986,26 @@ export function AdminAssessmentsView({
               >
                 ← Back: Details
               </button>
-              <button
-                type="button"
-                onClick={() => {
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowWizardCancelModal(true)}
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    padding: '12px 22px',
+                    borderRadius: '10px',
+                    border: '1px solid #CBD5E1',
+                    fontSize: '14px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                   if (createDeliveryMode !== 'PDF_CODING' && createSections.length === 0) {
                     setCreateError('Please configure at least one section for this assessment.');
                     return;
@@ -2947,6 +3026,7 @@ export function AdminAssessmentsView({
               >
                 Next: Marks & Rules →
               </button>
+              </div>
             </div>
           </div>
         )}
@@ -3060,12 +3140,29 @@ export function AdminAssessmentsView({
               >
                 ← Back: Questions
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreateError('');
-                  setWizardStep(4);
-                }}
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowWizardCancelModal(true)}
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    padding: '12px 22px',
+                    borderRadius: '10px',
+                    border: '1px solid #CBD5E1',
+                    fontSize: '14px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateError('');
+                    setWizardStep(4);
+                  }}
                 style={{
                   backgroundColor: '#0D52D6',
                   color: '#FFFFFF',
@@ -3079,6 +3176,7 @@ export function AdminAssessmentsView({
               >
                 Next: Preview →
               </button>
+              </div>
             </div>
           </div>
         )}
@@ -3186,9 +3284,26 @@ export function AdminAssessmentsView({
               >
                 ← Back: Marks & Rules
               </button>
-              <button
-                type="button"
-                onClick={() => setWizardStep(5)}
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowWizardCancelModal(true)}
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    padding: '12px 22px',
+                    borderRadius: '10px',
+                    border: '1px solid #CBD5E1',
+                    fontSize: '14px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWizardStep(5)}
                 style={{
                   backgroundColor: '#0D52D6',
                   color: '#FFFFFF',
@@ -3202,6 +3317,7 @@ export function AdminAssessmentsView({
               >
                 Next: Review & Confirm →
               </button>
+              </div>
             </div>
           </div>
         )}
@@ -3277,9 +3393,27 @@ export function AdminAssessmentsView({
               >
                 ← Back: Preview
               </button>
-              <button
-                type="button"
-                onClick={() => handleCreateSubmit()}
+              <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowWizardCancelModal(true)}
+                  disabled={createSubmitting}
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    padding: '12px 22px',
+                    borderRadius: '10px',
+                    border: '1px solid #CBD5E1',
+                    fontSize: '14px',
+                    fontWeight: 600,
+                    cursor: createSubmitting ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCreateSubmit()}
                 disabled={createSubmitting}
                 style={{
                   backgroundColor: '#0D52D6',
@@ -3295,6 +3429,7 @@ export function AdminAssessmentsView({
               >
                 {createSubmitting ? 'Creating Assessment...' : 'Create Assessment Round'}
               </button>
+              </div>
             </div>
           </div>
         )}
@@ -3431,6 +3566,54 @@ export function AdminAssessmentsView({
         {/* Inline Section & Drive Modals mounted inside wizard */}
         {renderInlineSectionModal()}
         {renderInlineDriveModal()}
+        <ModalPortal isOpen={showWizardCancelModal} onClose={() => setShowWizardCancelModal(false)}>
+          <div style={{ backgroundColor: '#FFFFFF', borderRadius: '14px', width: '100%', maxWidth: '440px', padding: '24px', boxShadow: '0 20px 50px rgba(0,0,0,0.2)' }}>
+            <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#0F172A', margin: '0 0 8px 0' }}>
+              Exit Assessment Creation?
+            </h3>
+            <p style={{ fontSize: '14px', color: '#475569', margin: '0 0 20px 0', lineHeight: 1.5 }}>
+              Are you sure you want to leave this wizard? Any unsaved changes may be lost.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button
+                type="button"
+                onClick={() => setShowWizardCancelModal(false)}
+                style={{
+                  backgroundColor: '#F1F5F9',
+                  color: '#334155',
+                  padding: '10px 18px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Stay Here
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowWizardCancelModal(false);
+                  setIsCreatingWizard(false);
+                  setWizardStep(1);
+                }}
+                style={{
+                  backgroundColor: '#DC2626',
+                  color: '#FFFFFF',
+                  padding: '10px 18px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Exit Wizard
+              </button>
+            </div>
+          </div>
+        </ModalPortal>
       </PageContainer>
     );
   }
@@ -4962,6 +5145,20 @@ export function AdminAssessmentsView({
                     📄 PDF Paper Mode
                   </button>
                 </div>
+                {editDeliveryMode === 'PDF_CODING' && (
+                  <div style={{ marginTop: '12px', padding: '12px', borderRadius: '8px', backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE' }}>
+                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, color: '#1E40AF', marginBottom: '6px' }}>
+                      Total Assessment Marks *
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={editPdfTotalMarks}
+                      onChange={(e) => setEditPdfTotalMarks(Number(e.target.value))}
+                      style={{ width: '180px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #93C5FD', fontSize: '14px', backgroundColor: '#FFFFFF' }}
+                    />
+                  </div>
+                )}
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '14px', marginBottom: '14px' }}>
                 <div>
@@ -6867,7 +7064,23 @@ export function AdminAssessmentsView({
               </div>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', alignItems: 'center' }}>
+              <button
+                type="button"
+                onClick={() => setShowWizardCancelModal(true)}
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  color: '#475569',
+                  padding: '12px 22px',
+                  borderRadius: '10px',
+                  border: '1px solid #CBD5E1',
+                  fontSize: '14px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
               <button
                 type="button"
                 onClick={() => setPreviewQuestion(null)}
@@ -6957,7 +7170,13 @@ export function AdminAssessmentsView({
                     }}
                   >
                     <option value="">-- Choose a Question Pool --</option>
-                    {availableQuestionPools.map((p) => (
+                    {availableQuestionPools
+                      .filter((p) => {
+                        if (assessmentDetail?.delivery_mode === 'CODING') return p.question_type === 'CODING';
+                        if (assessmentDetail?.delivery_mode === 'MCQ') return p.question_type === 'MCQ';
+                        return true;
+                      })
+                      .map((p) => (
                       <option key={p.id} value={p.id}>
                         [{p.code}] {p.name} — {p.question_type || (p.is_mixed ? 'MIXED' : 'UNCLASSIFIED')} ({p.questions_count} questions)
                       </option>

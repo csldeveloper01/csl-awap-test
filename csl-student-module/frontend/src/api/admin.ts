@@ -213,6 +213,7 @@ export interface AdminAssessment {
   pool_sufficient?: boolean;
   duration_minutes: number;
   total_marks: number;
+  question_marks?: Record<string, number>;
   aptitude_count: number;
   coding_count: number;
   sections?: AdminSectionAllocation[];

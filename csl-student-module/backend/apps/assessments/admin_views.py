@@ -4639,6 +4639,19 @@ class AdminAssessmentPoolSourcesView(APIView):
             return Response({"pool_id": ["Pool ID is required."]}, status=status.HTTP_400_BAD_REQUEST)
 
         pool = get_object_or_404(QuestionPool, pk=pool_id)
+        if assessment.delivery_mode == Assessment.DeliveryMode.CODING:
+            if pool.question_type != QuestionPool.QuestionType.CODING or pool.items.filter(question__question_type="MCQ").exists():
+                return Response(
+                    {"pool_id": ["Coding assessments can only link Coding question pools."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        elif assessment.delivery_mode == Assessment.DeliveryMode.MCQ:
+            if pool.question_type != QuestionPool.QuestionType.MCQ or pool.items.filter(question__question_type="CODING").exists():
+                return Response(
+                    {"pool_id": ["MCQ assessments can only link MCQ question pools."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         section = get_object_or_404(AssessmentSection, pk=section_id) if section_id else None
 
         with transaction.atomic():
