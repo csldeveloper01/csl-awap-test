@@ -162,7 +162,10 @@ class RemediationEndToEndTests(TestCase):
 
         # Student login MUST reject simulation accounts
         unauthed_client = APIClient()
-        login_res = unauthed_client.post("/api/assessment/login/", {"identifier": sim_cand.register_number})
+        login_res = unauthed_client.post(
+            "/api/assessment/login/",
+            {"register_number": sim_cand.register_number, "email": sim_cand.email},
+        )
         self.assertEqual(login_res.status_code, status.HTTP_403_FORBIDDEN)
         self.assertIn("Simulation accounts cannot be accessed", login_res.data["detail"])
 
@@ -233,7 +236,10 @@ class RemediationEndToEndTests(TestCase):
         unauthed_client = APIClient()
 
         # Login endpoint returns 403 deactivated
-        res_login = unauthed_client.post("/api/assessment/login/", {"identifier": deact_cand.register_number})
+        res_login = unauthed_client.post(
+            "/api/assessment/login/",
+            {"register_number": deact_cand.register_number, "email": deact_cand.email},
+        )
         self.assertEqual(res_login.status_code, status.HTTP_403_FORBIDDEN)
         self.assertIn("candidate profile has been deactivated", res_login.data["detail"].lower())
 

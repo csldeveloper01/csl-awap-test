@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
 
+from apps.assessments.throttles import AdminLoginThrottle
 from .serializers import LoginSerializer
 
 User = get_user_model()
@@ -12,6 +13,7 @@ User = get_user_model()
 
 class LoginView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [AdminLoginThrottle]
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)

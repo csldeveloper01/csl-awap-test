@@ -929,6 +929,16 @@ class CandidateRegisterView(APIView):
                         status=status.HTTP_403_FORBIDDEN,
                     )
 
+                existing_email = (existing_candidate.email or "").strip().lower()
+                existing_reg = (existing_candidate.register_number or "").strip().upper()
+                if (existing_email and existing_email != email) or (existing_reg and existing_reg != reg_no):
+                    return Response(
+                        {
+                            "detail": "A candidate profile with this Register Number or Email already exists with different credentials. Please sign in with your matching Register Number and Registered Email Address."
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
                 # Keep candidate record updated idempotently
                 if not existing_candidate.email:
                     existing_candidate.email = email
@@ -2884,70 +2894,41 @@ class CandidateLoginView(APIView):
     def post(self, request):
         raw_reg = (request.data.get("register_number") or "").strip()
         raw_email = (request.data.get("email") or "").strip().lower()
-        identifier = (
-            request.data.get("identifier")
-            or raw_reg
-            or raw_email
-        ).strip()
         assessment_id = request.data.get("assessment_id")
         drive_code = (request.data.get("drive_code") or "").strip()
 
-        if not identifier:
+        if not raw_reg or not raw_email:
             return Response(
-                {"detail": "Please provide your Registration Number or Email address to sign in."},
+                {"detail": "Both Registration Number and Registered Email Address are required to sign in."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         cand_qs = Candidate.objects.select_related("college_ref", "department_ref", "section_ref")
-        if raw_reg and raw_email:
-            cand_by_reg = (
-                cand_qs.filter(register_number=raw_reg.upper()).first()
-                or cand_qs.filter(register_number__iexact=raw_reg).first()
+        cand_by_reg = (
+            cand_qs.filter(register_number=raw_reg.upper()).first()
+            or cand_qs.filter(register_number__iexact=raw_reg).first()
+        )
+        if not cand_by_reg:
+            return Response(
+                {"detail": "The Register / Roll Number and Registered Email Address do not match our records."},
+                status=status.HTTP_401_UNAUTHORIZED,
             )
-            if not cand_by_reg:
-                return Response(
-                    {"detail": "The Register / Roll Number and Registered College Email do not match our records."},
-                    status=status.HTTP_401_UNAUTHORIZED,
-                )
-            if cand_by_reg.is_simulation:
-                return Response(
-                    {"detail": "Simulation accounts cannot be accessed via student login."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-            if not cand_by_reg.is_active:
-                return Response(
-                    {"detail": "Your candidate profile has been deactivated. Please contact your administrator."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-            if (cand_by_reg.email or "").strip().lower() != raw_email:
-                return Response(
-                    {"detail": "The Register / Roll Number and Registered College Email do not match our records."},
-                    status=status.HTTP_401_UNAUTHORIZED,
-                )
-            cand = cand_by_reg
-        else:
-            cand = (
-                cand_qs.filter(Q(register_number=identifier.upper()) | Q(email=identifier.lower())).first()
-                or cand_qs.filter(Q(register_number__iexact=identifier) | Q(email__iexact=identifier.lower())).first()
+        if cand_by_reg.is_simulation:
+            return Response(
+                {"detail": "Simulation accounts cannot be accessed via student login."},
+                status=status.HTTP_403_FORBIDDEN,
             )
-
-            if not cand:
-                return Response(
-                    {"detail": f"No candidate record found matching '{identifier}'. Please register first if you are a new candidate."},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-
-            if cand.is_simulation:
-                return Response(
-                    {"detail": "Simulation accounts cannot be accessed via student login."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
-            if not cand.is_active:
-                return Response(
-                    {"detail": "Your candidate profile has been deactivated. Please contact your administrator."},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
+        if not cand_by_reg.is_active:
+            return Response(
+                {"detail": "Your candidate profile has been deactivated. Please contact your administrator."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if (cand_by_reg.email or "").strip().lower() != raw_email:
+            return Response(
+                {"detail": "The Register / Roll Number and Registered Email Address do not match our records."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        cand = cand_by_reg
 
         # Check drive if provided
         target_drive = None
@@ -3072,22 +3053,39 @@ class CandidateAssessmentSebConfigView(APIView):
 class CandidateCameraBypassStatusView(APIView):
     """
     Check whether an administrator has granted a camera calibration bypass
-    for the given candidate and assessment.
+    for the authenticated candidate and assessment.
     """
+    authentication_classes = [CandidateAssessmentAuthentication]
     permission_classes = [AllowAny]
 
     def get(self, request):
-        candidate_id = request.query_params.get("candidate_id")
-        assessment_id = request.query_params.get("assessment_id")
-        reg_no = request.query_params.get("register_number")
+        candidate = get_authorized_candidate(request)
+        if not candidate:
+            return Response(
+                {"detail": "Authentication required. Valid candidate assessment token must be provided."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
 
-        qs = AdminAccessGrant.objects.filter(grant_type="CAMERA_BYPASS", is_used=False)
-        if candidate_id:
-            qs = qs.filter(candidate_id=candidate_id)
-        elif reg_no:
-            qs = qs.filter(candidate__register_number__iexact=reg_no.strip())
-        else:
-            return Response({"bypass_granted": False})
+        candidate_id = (request.query_params.get("candidate_id") or "").strip()
+        assessment_id = (request.query_params.get("assessment_id") or "").strip()
+        reg_no = (request.query_params.get("register_number") or "").strip()
+
+        if candidate_id and str(candidate.id) != candidate_id:
+            return Response(
+                {"detail": "Access forbidden: cannot query camera bypass status for another candidate."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if reg_no and (candidate.register_number or "").strip().upper() != reg_no.upper():
+            return Response(
+                {"detail": "Access forbidden: cannot query camera bypass status for another candidate."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        qs = AdminAccessGrant.objects.filter(
+            grant_type="CAMERA_BYPASS",
+            is_used=False,
+            candidate=candidate,
+        )
 
         if assessment_id:
             qs = qs.filter(assessment_id=assessment_id)

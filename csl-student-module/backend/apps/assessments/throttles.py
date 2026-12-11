@@ -152,3 +152,17 @@ class CandidatePublicReadThrottle(SimpleRateThrottle):
 
     def get_rate(self):
         return os.getenv("DJANGO_THROTTLE_PUBLIC_READ", "750/min")
+
+
+class AdminLoginThrottle(SimpleRateThrottle):
+    """Per-IP brute-force protection for the administrator login endpoint."""
+    scope = "admin_login"
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {
+            "scope": self.scope,
+            "ident": _client_ident(request),
+        }
+
+    def get_rate(self):
+        return os.getenv("DJANGO_THROTTLE_ADMIN_LOGIN", "20/min")
