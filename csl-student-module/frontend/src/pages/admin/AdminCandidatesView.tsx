@@ -52,17 +52,19 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
     setSelectedIds([]);
   }, [debouncedSearch, selectedCollegeId]);
 
-  const { data: colleges = [] } = useQuery<AdminCollege[]>({
+  const { data: collegesData } = useQuery<AdminCollege[]>({
     queryKey: adminKeys.collegesList(),
     queryFn: () => getAdminColleges(),
     staleTime: 60_000,
   });
+  const colleges = Array.isArray(collegesData) ? collegesData : [];
 
   const {
     data: candidatesPage,
     isLoading: loading,
     isFetching,
     isPlaceholderData,
+    isError: isCandidatesError,
     refetch,
   } = useQuery<PaginatedResponse<AdminCandidate>>({
     queryKey: adminKeys.candidatesList(debouncedSearch, selectedCollegeId, page, pageSize),
@@ -77,7 +79,11 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
     staleTime: 45_000,
   });
 
-  const candidates = candidatesPage?.results ?? [];
+  const candidates = Array.isArray(candidatesPage?.results)
+    ? candidatesPage.results
+    : Array.isArray(candidatesPage)
+    ? (candidatesPage as unknown as AdminCandidate[])
+    : [];
   const totalCount = candidatesPage?.count ?? candidates.length;
   const totalPages = Math.max(1, candidatesPage?.num_pages ?? 1);
   const currentPage = candidatesPage?.current_page ?? page;
@@ -564,6 +570,20 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
                   <TableRowSkeleton rows={6} columns={9} />
                 </td>
               </tr>
+            ) : isCandidatesError ? (
+              <tr>
+                <td colSpan={9} style={{ padding: '24px' }}>
+                  <EmptyState
+                    title="Failed to load candidates"
+                    description="Unable to fetch registered candidates from the server. Please retry."
+                    action={
+                      <button type="button" onClick={() => void refetch()} className="csl-btn-primary">
+                        Retry
+                      </button>
+                    }
+                  />
+                </td>
+              </tr>
             ) : candidates.length === 0 ? (
               <tr>
                 <td colSpan={9} style={{ padding: '24px' }}>
@@ -812,6 +832,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
 
       {/* Candidate Detail Modal */}
       <ModalPortal isOpen={Boolean(selectedCandidate)} onClose={() => setSelectedCandidate(null)} padding="20px">
+        {selectedCandidate && (
           <div
             role="dialog"
             aria-modal="true"
@@ -998,6 +1019,7 @@ export function AdminCandidatesView({ onReviewAttempt }: AdminCandidatesViewProp
               </button>
             </div>
           </div>
+        )}
       </ModalPortal>
 
       {/* ─── GRANT RECOVERY MODAL ─────────────────────────────────── */}

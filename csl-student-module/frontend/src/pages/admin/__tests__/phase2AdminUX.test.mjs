@@ -33,6 +33,8 @@ test('Stage 2: AdminCandidatesView implements server-side pagination and dynamic
   assert.ok(src.includes('cand.latest_max_marks'), 'Must use dynamic latest_max_marks denominator');
   assert.ok(!src.includes('`${cand.latest_score} / 50`'), 'Hardcoded / 50 denominator must be removed');
   assert.ok(src.includes('Rows per page'), 'Must include 10/25/50 page-size selector');
+  assert.ok(src.includes('{selectedCandidate && ('), 'Candidate detail modal must guard null selectedCandidate inside ModalPortal');
+  assert.ok(src.includes('isCandidatesError'), 'AdminCandidatesView must render an error/retry state on API failure');
 });
 
 test('Stage 3: AdminCollegesView enforces setup-required state and AdminAssessmentsView renames Open to View', () => {
